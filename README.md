@@ -34,7 +34,7 @@ short-lived process of its own.
 ```bash
 git clone https://github.com/<you>/omarchy-rbw ~/dev/omarchy-rbw
 ln -s ~/dev/omarchy-rbw ~/.config/omarchy/plugins/andre.rbw
-omarchy plugin validate ~/.config/omarchy/plugins/andre.rbw
+omarchy plugin validate ~/dev/omarchy-rbw   # validate the real folder, not the symlink
 omarchy plugin enable andre.rbw
 ```
 
@@ -49,3 +49,6 @@ omarchy plugin validate .   # check the manifest against the schema
 Note that the shell watches `~/.config/omarchy/plugins` with `inotifywait -r`,
 which does not follow symlinks — edits made here are not picked up live, so
 restart the shell (or touch the symlink target) to reload.
+
+`omarchy plugin validate` rejects symlinked plugin folders, so always point it at
+the repo itself rather than at `~/.config/omarchy/plugins/andre.rbw`.
