@@ -1,15 +1,16 @@
 {
   "schemaVersion": 1,
-  "id": "andre.rbw",
+  "id": "io.github.andresatierf.rbw",
   "name": "Passwords",
   "version": "1.0.0",
   "author": "Andre Freitas",
+  "license": "MIT",
   "description": "Bitwarden (rbw) vault picker with single-key actions",
   "kinds": [
     "overlay"
   ],
   "keepLoaded": true,
   "entryPoints": {
-    "overlay": "Rbw.qml"
+    "overlay": "Overlay.qml"
   }
 }

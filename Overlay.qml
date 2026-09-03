@@ -108,7 +108,7 @@ Item {
   function dismiss() {
     root.opened = false
     if (root.shell && typeof root.shell.hide === "function")
-      root.shell.hide((root.manifest && root.manifest.id) || "andre.rbw")
+      root.shell.hide((root.manifest && root.manifest.id) || "io.github.andresatierf.rbw")
   }
 
   function toggle() {
@@ -324,7 +324,7 @@ Item {
     visible: root.opened
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
-    WlrLayershell.namespace: "andre-rbw"
+    WlrLayershell.namespace: "andresatierf-rbw"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
     exclusionMode: ExclusionMode.Ignore

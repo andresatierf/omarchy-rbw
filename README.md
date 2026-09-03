@@ -32,23 +32,52 @@ short-lived process of its own.
 ## Install
 
 ```bash
-git clone https://github.com/<you>/omarchy-rbw ~/dev/omarchy-rbw
-ln -s ~/dev/omarchy-rbw ~/.config/omarchy/plugins/andre.rbw
-omarchy plugin validate ~/dev/omarchy-rbw   # validate the real folder, not the symlink
-omarchy plugin enable andre.rbw
+omarchy plugin add https://github.com/andresatierf/omarchy-rbw.git --enable
+```
+
+That clones the repo into `~/.config/omarchy/plugins/io.github.andresatierf.rbw/`,
+validates it, and enables it. Summon it with:
+
+```bash
+omarchy-shell shell summon io.github.andresatierf.rbw '{}'
+```
+
+## Layout
+
+The plugin follows the Omarchy [plugin development
+guide](https://plugins.omarchy.org/develop.html): one `overlay` kind, whose entry
+point is named for its kind.
+
+```
+io.github.andresatierf.rbw/
+├── manifest.json
+└── Overlay.qml
 ```
 
 ## Development
 
-The plugin is a single QML overlay, `Rbw.qml`, declared by `manifest.json`.
+Clone the repo somewhere of your own and symlink it into the plugins directory:
 
 ```bash
-omarchy plugin validate .   # check the manifest against the schema
+git clone https://github.com/andresatierf/omarchy-rbw ~/dev/omarchy-rbw
+ln -s ~/dev/omarchy-rbw ~/.config/omarchy/plugins/io.github.andresatierf.rbw
 ```
 
-Note that the shell watches `~/.config/omarchy/plugins` with `inotifywait -r`,
-which does not follow symlinks — edits made here are not picked up live, so
-restart the shell (or touch the symlink target) to reload.
+Validate the manifest and lint the QML against the shell's modules:
 
-`omarchy plugin validate` rejects symlinked plugin folders, so always point it at
-the repo itself rather than at `~/.config/omarchy/plugins/andre.rbw`.
+```bash
+omarchy plugin validate ~/dev/omarchy-rbw
+qmllint -I "$OMARCHY_PATH/shell" ~/dev/omarchy-rbw/Overlay.qml
+```
+
+Two things to know about the symlink:
+
+- `omarchy plugin validate` refuses symlinks inside a plugin folder, so always
+  point it at the repo itself rather than at the link in `plugins/`.
+- The shell watches `~/.config/omarchy/plugins` with `inotifywait -r`, which does
+  not follow symlinks. Edits here are not picked up live — restart the shell (or
+  touch the symlink target) to reload.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
