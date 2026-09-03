@@ -26,8 +26,10 @@ short-lived process of its own.
 
 - Omarchy shell (plugin schema v1)
 - [`rbw`](https://github.com/doy/rbw), configured and able to unlock via pinentry
-- The `omarchy-rbw` and `omarchy-rbw-autotype` helper scripts on `PATH`
-  (currently shipped from my dotfiles under `~/.config/omarchy/bin/`)
+- `jq`, `wl-clipboard` and `wtype`
+
+The `omarchy-rbw` helper ships with the plugin, so there is nothing else to
+install by hand.
 
 ## Install
 
@@ -51,8 +53,24 @@ point is named for its kind.
 ```
 io.github.andresatierf.rbw/
 ├── manifest.json
-└── Overlay.qml
+├── Overlay.qml          the picker
+└── bin/
+    ├── omarchy-rbw           every action, and the row list
+    └── omarchy-rbw-autotype  the autotype sequence
 ```
+
+`Overlay.qml` locates the helper through the `__sourceDir` the shell stamps onto
+every manifest it loads, so `bin/` does not need to be on `PATH`. If you want
+`omarchy-rbw` in a terminal or in an `omarchy-menu` extension as well, link it
+somewhere on `PATH`:
+
+```bash
+ln -s ~/.config/omarchy/plugins/io.github.andresatierf.rbw/bin/omarchy-rbw \
+      ~/.config/omarchy/bin/omarchy-rbw
+```
+
+Keep that link outside the plugin folder — `omarchy plugin validate` refuses
+symlinks inside one.
 
 ## Development
 

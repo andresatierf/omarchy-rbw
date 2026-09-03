@@ -26,6 +26,16 @@ Item {
   property var shell: null
   property var manifest: null
 
+  // The helper ships in this plugin's own bin/, which is not on PATH. The shell
+  // stamps __sourceDir onto every manifest it loads, so ask the manifest where
+  // we were installed rather than guessing at a path. A bare name is the
+  // fallback: someone who put the helper on PATH themselves still gets a
+  // working picker.
+  readonly property string pluginDir: (root.manifest && root.manifest.__sourceDir) || ""
+  readonly property string helper: root.pluginDir === ""
+    ? "omarchy-rbw"
+    : root.pluginDir + "/bin/omarchy-rbw"
+
   property bool opened: false
   property string filterText: ""
   property int selectedIndex: 0
@@ -245,7 +255,7 @@ Item {
     var row = displayModel.get(root.selectedIndex)
     if (!row) return
     root.dismiss()
-    Quickshell.execDetached(["omarchy-rbw", "act", action, row.name, row.user, row.folder, root.contextKey])
+    Quickshell.execDetached([root.helper, "act", action, row.name, row.user, row.folder, root.contextKey])
   }
 
   // "Suggest here": pin the highlighted entry to the focused window without
@@ -256,16 +266,16 @@ Item {
       if (!root.cursorActive || root.selectedIndex < 0 || root.selectedIndex >= displayModel.count) return
       var row = displayModel.get(root.selectedIndex)
       if (!row) return
-      Quickshell.execDetached(["omarchy-rbw", "learn", root.contextKey, row.name])
+      Quickshell.execDetached([root.helper, "learn", root.contextKey, row.name])
     } else {
-      Quickshell.execDetached(["omarchy-rbw", "forget", root.contextKey])
+      Quickshell.execDetached([root.helper, "forget", root.contextKey])
     }
     Qt.callLater(function() { root.reload() })
   }
 
   function syncVault() {
     root.dismiss()
-    Quickshell.execDetached(["omarchy-rbw", "sync"])
+    Quickshell.execDetached([root.helper, "sync"])
   }
 
   ListModel { id: displayModel }
@@ -274,7 +284,7 @@ Item {
   // behind us.
   Process {
     id: statusProc
-    command: ["omarchy-rbw", "status"]
+    command: [root.helper, "status"]
     property string collected: ""
     stdout: SplitParser {
       onRead: function(data) { statusProc.collected += data }
@@ -293,7 +303,7 @@ Item {
 
   Process {
     id: unlockProc
-    command: ["omarchy-rbw", "unlock"]
+    command: [root.helper, "unlock"]
     onExited: function(exitCode, exitStatus) {
       root.unlocking = false
       if (exitCode === 0) {
@@ -309,7 +319,7 @@ Item {
 
   Process {
     id: listProc
-    command: ["omarchy-rbw", "list"]
+    command: [root.helper, "list"]
     property string collected: ""
     stdout: SplitParser {
       onRead: function(data) { listProc.collected += data }
