@@ -123,6 +123,7 @@ Item {
     root.entryFilterText = ""
     root.selectedIndex = 0
     root.cursorActive = true
+    root.disarmPointer()
     root.reload()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
@@ -163,6 +164,10 @@ Item {
   }
 
   function rebuildDisplay() {
+    // Rows about to be replaced under the pointer must not be allowed to claim
+    // the cursor on their way in.
+    root.disarmPointer()
+
     // Field rows arrive in the entry-row shape, so one model, one delegate and
     // one filter serve both lists. Fields have no suggestions to pin.
     var rows = root.fieldMode
@@ -194,6 +199,7 @@ Item {
 
   function select(delta) {
     if (displayModel.count === 0) return
+    root.disarmPointer()
     if (!root.cursorActive) {
       root.cursorActive = true
       root.selectedIndex = delta < 0 ? displayModel.count - 1 : 0
@@ -209,6 +215,7 @@ Item {
     var next = root.selectedIndex + delta * visibleRows
     if (next < 0) next = 0
     if (next >= displayModel.count) next = displayModel.count - 1
+    root.disarmPointer()
     root.cursorActive = true
     root.selectedIndex = next
     resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
@@ -216,6 +223,7 @@ Item {
 
   function selectEdge(toEnd) {
     if (displayModel.count === 0) return
+    root.disarmPointer()
     root.cursorActive = true
     root.selectedIndex = toEnd ? displayModel.count - 1 : 0
     resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
@@ -226,6 +234,19 @@ Item {
     root.selectedIndex = 0
     root.cursorActive = true
     root.rebuildDisplay()
+  }
+
+  // Called wherever the list is rebuilt or the cursor is placed by anything
+  // other than the pointer, so the next hover event has to prove real movement
+  // before it may take the selection.
+  function disarmPointer() {
+    pointerGate.reset()
+  }
+
+  function selectFromPointer(index, item, mouse) {
+    if (!pointerGate.moved(item, mouse)) return
+    root.cursorActive = true
+    root.selectedIndex = index
   }
 
   function currentRow() {
@@ -319,6 +340,16 @@ Item {
   }
 
   ListModel { id: displayModel }
+
+  // The card is drawn wherever the pointer already happens to be, and a row
+  // arriving under a stationary pointer raises hover events as if the user had
+  // moved onto it. Without this gate the picker opens with whatever row landed
+  // under the mouse selected instead of the first one — and, worse, with the
+  // suggestion for the focused window no longer the thing Enter would act on.
+  PointerMoveGate {
+    id: pointerGate
+    referenceItem: card
+  }
 
   // The gate. `status` never prompts, so this cannot be what puts a dialog
   // behind us.
@@ -663,9 +694,9 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onContainsMouseChanged: if (containsMouse) {
-                  root.cursorActive = true
-                  root.selectedIndex = index
+                id: rowPointer
+                onPositionChanged: function(mouse) {
+                  root.selectFromPointer(index, rowPointer, mouse)
                 }
                 onClicked: {
                   root.cursorActive = true
