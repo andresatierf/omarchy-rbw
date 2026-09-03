@@ -9,8 +9,12 @@ import "Model.js" as Model
 // Bitwarden (rbw) vault picker.
 //
 // The list and every action come from `omarchy-rbw`, which runs as its own
-// short-lived process: this overlay only ever holds entry names, usernames and
-// folders. No password, TOTP or note ever enters the shell process.
+// short-lived process. What the overlay holds is whatever that helper chose to
+// send: entry names, usernames, folders, and — in the field list — a preview of
+// each value it judged safe to show. The password, any field rbw marks hidden,
+// and the TOTP code arrive masked, so no secret is ever in this long-lived
+// process to be shown, logged, or left behind. The overlay cannot ask for more
+// than it was given; `emit_fields` in the helper is the whole of that policy.
 //
 // `omarchy-rbw list` also reports which entries suit the focused window, so the
 // credential you came for is usually the one already selected. Picking an entry

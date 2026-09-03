@@ -3,9 +3,11 @@
 // filesystem. The overlay owns all I/O and hands the results in, which is what
 // lets this file be required from node and tested on its own.
 //
-// Nothing here ever sees a secret. `omarchy-rbw list` reports names, usernames,
-// folders and URI hosts; passwords, TOTP codes and notes stay in the helper's
-// own short-lived process and never reach the shell.
+// This file decides nothing about what may be shown. It shapes and orders
+// whatever the helper sent, and the helper is what withholds a secret: a
+// password, a hidden field or a TOTP code arrives already masked. Adding a
+// value to a row here would mean the helper had sent it, which is the only
+// place that choice is made.
 
 // One list payload from the helper, normalized so the caller never has to think
 // about a truncated read, a locked vault or a missing key. A parse failure and
@@ -118,9 +120,10 @@ function clampIndex(index, count) {
 }
 
 // The fields of one entry, as `omarchy-rbw fields` reports them: a label, a
-// selector, a glyph and a value-free hint at what is stored. No field value
-// ever appears in this payload — choosing a field here means naming it, and the
-// secret is fetched by a separate `act` in the helper's own short-lived process.
+// selector, a glyph, and a preview the helper already decided was safe to show
+// (a mask, for the ones that were not). Choosing a field only names it; the
+// value is fetched by a separate `act` in the helper's own short-lived process,
+// which is why a masked field is still perfectly usable.
 //
 // Rows come back in the same shape as entry rows, so the picker filters and
 // draws both through one model and one delegate. A field with no selector is

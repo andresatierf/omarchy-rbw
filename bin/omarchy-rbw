@@ -8,7 +8,7 @@
 #   omarchy-rbw lock         lock the vault
 #   omarchy-rbw status       print unlocked, locked or unavailable
 #   omarchy-rbw list         rows for the picker, as JSON
-#   omarchy-rbw fields N     what is stored on entry N, as JSON, values withheld
+#   omarchy-rbw fields N     what entry N stores, as JSON; secrets masked
 #   omarchy-rbw act A N U F  do A to entry N
 #   omarchy-rbw learn K N    suggest entry N whenever context key K is focused
 #   omarchy-rbw forget K     drop what was learned for context key K
@@ -31,6 +31,12 @@ AUTOTYPE="${SELF%/*}/omarchy-rbw-autotype"
 CLEAR_AFTER=${OMARCHY_RBW_CLEAR_AFTER:-15}
 TYPE_DELAY=${OMARCHY_RBW_TYPE_DELAY:-5}
 FOCUS_DELAY=${OMARCHY_RBW_FOCUS_DELAY:-0.3}
+
+# How much of a field value the picker may preview, and what stands in for the
+# values it may not. Set OMARCHY_RBW_PREVIEW_CLIP=0 to mask every value and see
+# only field names.
+PREVIEW_CLIP=${OMARCHY_RBW_PREVIEW_CLIP:-120}
+MASK='••••••••'
 
 I_KEY=$''
 I_TOTP=$''
@@ -321,35 +327,68 @@ set_rbw_args() {
 }
 
 # What is stored on this entry, as rows for the picker to draw: a label, the
-# selector `act copy-field` resolves, a glyph and a hint at the kind. Every
-# value is deliberately withheld — the picker names a field, and the secret is
-# read by a second, separate run of this script. Expects ENTRY to be set.
+# selector `act copy-field` resolves, a glyph, and a preview of the value.
+# Expects ENTRY to be set.
+#
+# This function is the whole of the policy on what the picker may show, and it
+# is deliberately the only place that policy exists. The password, any custom
+# field rbw marks hidden, and the TOTP code are replaced with a mask here, so
+# they never leave this process at all — the shell cannot render what it was
+# never sent, and cannot ask for more. Everything else is previewed as one
+# bounded line. Acting on a field still fetches the real value in a second,
+# separate run, whether or not it was previewed.
 #
 # Field order puts the credential proper first, then notes, URIs, and finally
 # whatever custom fields the entry carries.
 emit_fields() {
   printf '%s' "$ENTRY" | jq -c \
+    --argjson clip "$PREVIEW_CLIP" --arg mask "$MASK" \
     --arg g_user "$I_USER" --arg g_key "$I_KEY" --arg g_totp "$I_TOTP" \
     --arg g_note "$I_NOTE" --arg g_uri "$I_URI" \
     --arg g_hidden "$I_HIDDEN" --arg g_field "$I_FIELDS" '
     def field($name; $ref; $sub; $glyph): {name: $name, ref: $ref, sub: $sub, glyph: $glyph};
 
+    # A preview is one line and bounded. Rows are a single elided line anyway,
+    # and the cap is what keeps a long note from being handed to the shell
+    # wholesale just to show its first few words.
+    def preview:
+      (. // "")
+      | if $clip <= 0 then $mask
+        else
+          gsub("[\r\n]+"; " · ") | gsub("[[:cntrl:]]"; "") | gsub("  +"; " ")
+          | if (length > $clip) then (.[0:$clip] + "…") else . end
+        end;
+
     [
-      (if (.data.username // "") != "" then field("Username"; "username"; "username"; $g_user) else empty end),
-      (if (.data.password // "") != "" then field("Password"; "password"; "hidden"; $g_key) else empty end),
-      (if .data.totp then field("TOTP"; "totp"; "generated on demand"; $g_totp) else empty end),
-      (if (.notes // "") != "" then field("Notes"; "notes"; "note"; $g_note) else empty end),
+      (if (.data.username // "") != "" then
+        field("Username"; "username"; (.data.username | preview); $g_user) else empty end),
+
+      # The password is named, never shown. The mask is fixed-width rather than
+      # drawn to length: how long a password is, is itself worth not saying.
+      (if (.data.password // "") != "" then
+        field("Password"; "password"; $mask; $g_key) else empty end),
+
+      # A TOTP preview would be a working second factor on screen, and stale by
+      # the time it was read.
+      (if .data.totp then
+        field("TOTP"; "totp"; "generated on demand"; $g_totp) else empty end),
+
+      (if (.notes // "") != "" then
+        field("Notes"; "notes"; (.notes | preview); $g_note) else empty end),
 
       ((.data.uris // []) | to_entries[]
        | select((.value.uri // "") != "")
-       | field("URI \(.key + 1)"; "uri:\(.key)"; "uri"; $g_uri)),
+       | field("URI \(.key + 1)"; "uri:\(.key)"; (.value.uri | preview); $g_uri)),
 
+      # rbw types a custom field text, boolean, hidden, or nothing at all. Only
+      # "hidden" means "do not show me", so only that one is masked.
       ((.fields // [])[]
        | select((.value // "") | length > 0)
        | select((.name // "") != "")
+       | (.type // "") as $type
        | field(.name; "custom:\(.name)";
-               (if (.type // "") == "hidden" then "hidden field" else "field" end);
-               (if (.type // "") == "hidden" then $g_hidden else $g_field end)))
+               (if $type == "hidden" then $mask else (.value | preview) end);
+               (if $type == "hidden" then $g_hidden else $g_field end)))
     ] | {fields: .}' 2>/dev/null
 }
 

@@ -226,15 +226,22 @@ test("parseFields skips nameless fields and survives junk", function () {
   }
 })
 
-test("parseFields never returns a value, even if the helper leaks one", function () {
-  // The helper is the only thing allowed to touch a secret. If a future change
-  // to `omarchy-rbw fields` started emitting values, the model must not carry
-  // them into the shell process, where they would outlive the picker.
+test("parseFields shows only what the helper put in the preview", function () {
+  // The helper decides what may be shown, and says so in `sub`. A value sent
+  // under any other key was not offered for display, so the model must not
+  // promote it into a row and put it on screen.
   const fields = Model.parseFields(JSON.stringify({
-    fields: [{ name: "Password", ref: "password", value: "hunter2", password: "hunter2" }]
+    fields: [{
+      name: "Password",
+      ref: "password",
+      sub: "••••••••",
+      value: "hunter2",
+      password: "hunter2"
+    }]
   }))
 
   assert.deepEqual(Object.keys(fields[0]).sort(), ROLES)
+  assert.equal(fields[0].sub, "••••••••")
   assert.equal(JSON.stringify(fields).indexOf("hunter2"), -1)
 })
 
