@@ -1,14 +1,17 @@
 #!/bin/bash
 
-# Bitwarden vault (rbw) driven from the Omarchy menu.
+# Bitwarden vault (rbw) behind the Omarchy shell's password picker.
 #
-#   omarchy-rbw            pick an entry, then an action
-#   omarchy-rbw sync       sync the vault
-#   omarchy-rbw unlock     unlock the vault
-#   omarchy-rbw lock       lock the vault
-#   omarchy-rbw status     print unlocked, locked or unavailable
-#   omarchy-rbw learn K N  suggest entry N whenever context key K is focused
-#   omarchy-rbw forget K   drop what was learned for context key K
+#   omarchy-rbw              summon the picker
+#   omarchy-rbw sync         sync the vault
+#   omarchy-rbw unlock       unlock the vault
+#   omarchy-rbw lock         lock the vault
+#   omarchy-rbw status       print unlocked, locked or unavailable
+#   omarchy-rbw list         rows for the picker, as JSON
+#   omarchy-rbw fields N     what is stored on entry N, as JSON, values withheld
+#   omarchy-rbw act A N U F  do A to entry N
+#   omarchy-rbw learn K N    suggest entry N whenever context key K is focused
+#   omarchy-rbw forget K     drop what was learned for context key K
 #
 # The list is ordered by what is on screen: entries whose URIs or names match
 # the focused window are offered first, and picking one teaches that pairing.
@@ -28,15 +31,11 @@ AUTOTYPE="${SELF%/*}/omarchy-rbw-autotype"
 CLEAR_AFTER=${OMARCHY_RBW_CLEAR_AFTER:-15}
 TYPE_DELAY=${OMARCHY_RBW_TYPE_DELAY:-5}
 FOCUS_DELAY=${OMARCHY_RBW_FOCUS_DELAY:-0.3}
-MENU_WIDTH=${OMARCHY_RBW_MENU_WIDTH:-700}
 
 I_KEY=$''
-I_TYPE=$''
-I_COPY=$''
 I_TOTP=$''
 I_USER=$''
 I_FIELDS=$''
-I_SYNC=$''
 I_NOTE=$''
 I_URI=$''
 I_HIDDEN=$''
@@ -46,16 +45,6 @@ notify() { notify-send -a Passwords -- "$1" "${2-}" >/dev/null 2>&1; }
 die() {
   notify "Passwords" "$1"
   exit 1
-}
-
-# Selecting nothing is a cancel, not a failure — leave quietly.
-menu() {
-  local prompt="$1"
-  shift
-  local selection
-  selection=$(printf '%s\n' "$@" | omarchy-menu-select "$prompt" -- --width "$MENU_WIDTH") || return 1
-  [[ -z $selection ]] && return 1
-  printf '%s' "${selection%%$'\t'*}"
 }
 
 # wl-copy forks and serves the selection, so the clearing subshell has to
@@ -74,15 +63,6 @@ type_secret() {
   sleep "$FOCUS_DELAY"
   printf '%s' "$1" | wtype -d "$TYPE_DELAY" -
 }
-
-mask() {
-  local n=${#1}
-  ((n > 12)) && n=12
-  ((n == 0)) && return
-  printf '%*s' "$n" '' | tr ' ' '*'
-}
-
-oneline() { printf '%s' "${1//$'\n'/ | }"; }
 
 ensure_unlocked() {
   command -v rbw >/dev/null 2>&1 || die "rbw is not installed"
@@ -316,51 +296,6 @@ vault_context() {
     jq -s -c --argjson win "$(active_window)" --argjson assoc "$(assoc_read)" "$CONTEXT_QUERY"
 }
 
-pick_entry() {
-  local -A seen=()
-  local -a options=()
-  local name user folder sub glyph key record selection prompt
-
-  CONTEXT=$(vault_context)
-  CONTEXT_KEY=$(printf '%s' "$CONTEXT" | jq -r '.context.key // ""' 2>/dev/null)
-  # Suggestions are already at the front of the list; the prompt says why.
-  prompt=Passwords
-  if [[ $(printf '%s' "$CONTEXT" | jq -r '.suggested | length' 2>/dev/null) -gt 0 ]]; then
-    prompt="Passwords — $(printf '%s' "$CONTEXT" | jq -r '.context.label // ""' 2>/dev/null)"
-  fi
-
-  while IFS=$'\x1f' read -r name user folder sub glyph; do
-    [[ -z $name ]] && continue
-    key=$name
-    [[ -n $sub ]] && key+=$'\t'$sub
-    [[ -n ${seen[$key]+x} ]] && continue
-    seen[$key]="$folder"$'\x1f'"$name"$'\x1f'"$user"
-    if [[ -n $sub ]]; then
-      options+=("$glyph"$'\t'"$name"$'\t'"$sub")
-    else
-      options+=("$glyph"$'\t'"$name")
-    fi
-  done < <(printf '%s' "$CONTEXT" |
-    jq -r '(.suggested + .rows)[] | [.name, .user, .folder, .sub, .glyph] | join("\u001f")' 2>/dev/null)
-
-  ((${#options[@]} == 0)) && die "Vault is empty — try a sync"
-
-  selection=$(printf '%s\n' "${options[@]}" | omarchy-menu-select "$prompt" -- --width "$MENU_WIDTH") || exit 0
-  selection=${selection%%$'\n'*}
-  [[ -z $selection ]] && exit 0
-
-  record=${seen[$selection]:-}
-  [[ -z $record ]] && die "Could not resolve that entry"
-  FOLDER=${record%%$'\x1f'*}
-  record=${record#*$'\x1f'}
-  NAME=${record%%$'\x1f'*}
-  USERNAME=${record#*$'\x1f'}
-
-  RBW_ARGS=("$NAME")
-  [[ -n $USERNAME ]] && RBW_ARGS+=("$USERNAME")
-  [[ -n $FOLDER ]] && RBW_ARGS+=(--folder "$FOLDER")
-}
-
 jqe() { printf '%s' "$ENTRY" | jq -r "$1" 2>/dev/null; }
 
 field_value() {
@@ -375,135 +310,84 @@ totp_code() {
   printf '%s' "$code"
 }
 
-# Mirrors the old rbw_details menu: every stored value, with the hidden ones
-# masked, each offering copy or type.
-browse_fields() {
-  local -a labels=() kinds=() values=() options=()
-  local seq username password notes uri fname fvalue ftype i
+# How rbw is asked for one entry. The username disambiguates two entries that
+# share a name; the folder narrows further. Both are optional, and an empty one
+# must not become an empty argument, which rbw would read as a name of its own.
+set_rbw_args() {
+  RBW_ARGS=("$NAME")
+  [[ -n $USERNAME ]] && RBW_ARGS+=("$USERNAME")
+  [[ -n $FOLDER ]] && RBW_ARGS+=(--folder "$FOLDER")
+  return 0
+}
 
-  seq=$(field_value _autotype)
-  : "${seq:=username:tab:password}"
-  labels+=("Autotype"); kinds+=(autotype); values+=("")
-  options+=("$I_TYPE"$'\t'"Autotype"$'\t'"$seq")
+# What is stored on this entry, as rows for the picker to draw: a label, the
+# selector `act copy-field` resolves, a glyph and a hint at the kind. Every
+# value is deliberately withheld — the picker names a field, and the secret is
+# read by a second, separate run of this script. Expects ENTRY to be set.
+#
+# Field order puts the credential proper first, then notes, URIs, and finally
+# whatever custom fields the entry carries.
+emit_fields() {
+  printf '%s' "$ENTRY" | jq -c \
+    --arg g_user "$I_USER" --arg g_key "$I_KEY" --arg g_totp "$I_TOTP" \
+    --arg g_note "$I_NOTE" --arg g_uri "$I_URI" \
+    --arg g_hidden "$I_HIDDEN" --arg g_field "$I_FIELDS" '
+    def field($name; $ref; $sub; $glyph): {name: $name, ref: $ref, sub: $sub, glyph: $glyph};
 
-  username=$(jqe '.data.username // empty')
-  if [[ -n $username ]]; then
-    labels+=("Username"); kinds+=(literal); values+=("$username")
-    options+=("$I_USER"$'\t'"Username"$'\t'"$username")
-  fi
+    [
+      (if (.data.username // "") != "" then field("Username"; "username"; "username"; $g_user) else empty end),
+      (if (.data.password // "") != "" then field("Password"; "password"; "hidden"; $g_key) else empty end),
+      (if .data.totp then field("TOTP"; "totp"; "generated on demand"; $g_totp) else empty end),
+      (if (.notes // "") != "" then field("Notes"; "notes"; "note"; $g_note) else empty end),
 
-  password=$(jqe '.data.password // empty')
-  if [[ -n $password ]]; then
-    labels+=("Password"); kinds+=(literal); values+=("$password")
-    options+=("$I_KEY"$'\t'"Password"$'\t'"$(mask "$password")")
-  fi
+      ((.data.uris // []) | to_entries[]
+       | select((.value.uri // "") != "")
+       | field("URI \(.key + 1)"; "uri:\(.key)"; "uri"; $g_uri)),
 
-  if [[ $(jqe 'if .data.totp then "1" else "" end') == 1 ]]; then
-    labels+=("TOTP"); kinds+=(totp); values+=("")
-    options+=("$I_TOTP"$'\t'"TOTP"$'\t'"generated on demand")
-  fi
+      ((.fields // [])[]
+       | select((.value // "") | length > 0)
+       | select((.name // "") != "")
+       | field(.name; "custom:\(.name)";
+               (if (.type // "") == "hidden" then "hidden field" else "field" end);
+               (if (.type // "") == "hidden" then $g_hidden else $g_field end)))
+    ] | {fields: .}' 2>/dev/null
+}
 
-  notes=$(jqe '.notes // empty')
-  if [[ -n $notes ]]; then
-    labels+=("Notes"); kinds+=(literal); values+=("$notes")
-    options+=("$I_NOTE"$'\t'"Notes"$'\t'"$(oneline "$notes")")
-  fi
-
-  i=1
-  while IFS= read -r uri; do
-    [[ -z $uri ]] && continue
-    labels+=("URI $i"); kinds+=(literal); values+=("$uri")
-    options+=("$I_URI"$'\t'"URI $i"$'\t'"$uri")
-    ((i++))
-  done < <(printf '%s' "$ENTRY" | jq -r '(.data.uris // [])[] | .uri // empty' 2>/dev/null)
-
-  while IFS= read -r ftype && IFS= read -r fname && IFS= read -r fvalue; do
-    [[ -z $fname ]] && continue
-    labels+=("$fname"); kinds+=(literal); values+=("$fvalue")
-    if [[ $ftype == hidden ]]; then
-      options+=("$I_HIDDEN"$'\t'"$fname"$'\t'"$(mask "$fvalue")")
-    else
-      options+=("$I_FIELDS"$'\t'"$fname"$'\t'"$(oneline "$fvalue")")
-    fi
-  done < <(printf '%s' "$ENTRY" |
-    jq -r '(.fields // [])[] | select((.value // "") | length > 0) | (.type // ""), (.name // ""), (.value | gsub("\n"; " | "))' 2>/dev/null)
-
-  local picked
-  picked=$(menu "$LABEL" "${options[@]}")
-
-  local idx=-1
-  for i in "${!labels[@]}"; do
-    [[ ${labels[$i]} == "$picked" ]] && { idx=$i; break; }
-  done
-  ((idx < 0)) && exit 0
-
-  if [[ ${kinds[$idx]} == autotype ]]; then
-    exec "$AUTOTYPE" "${RBW_ARGS[@]}"
-  fi
-
-  local how
-  how=$(menu "${labels[$idx]}" \
-    "$I_COPY"$'\t'"Copy" \
-    "$I_TYPE"$'\t'"Type")
-
-  local value=${values[$idx]}
-  if [[ ${kinds[$idx]} == totp ]]; then
-    value=$(totp_code) || die "No TOTP for $LABEL"
-  fi
-
-  case "$how" in
-    Copy) copy_secret "$value"; notify "Copied ${labels[$idx]}" "$LABEL — clears in ${CLEAR_AFTER}s" ;;
-    Type) type_secret "$value" ;;
+# What to call a selector in a notification. Derived rather than passed back in,
+# so the picker hands over one opaque token and nothing else.
+field_label() {
+  case "$1" in
+    username) printf 'username' ;;
+    password) printf 'password' ;;
+    notes) printf 'notes' ;;
+    totp) printf 'TOTP' ;;
+    uri:*) printf 'URI %s' "$((${1#uri:} + 1))" ;;
+    custom:*) printf '%s' "${1#custom:}" ;;
+    *) printf 'field' ;;
   esac
 }
 
-entry_actions() {
-  local -a options=()
-  local seq username
-
-  seq=$(field_value _autotype)
-  : "${seq:=username:tab:password}"
-  options+=("$I_TYPE"$'\t'"Autotype"$'\t'"$seq")
-
-  [[ -n $(jqe '.data.password // empty') ]] && options+=(
-    "$I_COPY"$'\t'"Copy password"
-    "$I_TYPE"$'\t'"Type password"
-  )
-
-  username=$(jqe '.data.username // empty')
-  [[ -n $username ]] && options+=(
-    "$I_COPY"$'\t'"Copy username"$'\t'"$username"
-    "$I_TYPE"$'\t'"Type username"$'\t'"$username"
-  )
-
-  [[ $(jqe 'if .data.totp then "1" else "" end') == 1 ]] && options+=(
-    "$I_COPY"$'\t'"Copy TOTP"
-    "$I_TYPE"$'\t'"Type TOTP"
-  )
-
-  options+=(
-    "$I_FIELDS"$'\t'"Fields"$'\t'"browse everything stored on this entry"
-    "$I_SYNC"$'\t'"Sync vault"
-  )
-
-  local action value
-  action=$(menu "$LABEL" "${options[@]}")
-
-  case "$action" in
-    Autotype) run_action autotype ;;
-    "Copy password") run_action copy-password ;;
-    "Type password") run_action type-password ;;
-    "Copy username") run_action copy-username ;;
-    "Type username") run_action type-username ;;
-    "Copy TOTP") run_action copy-totp ;;
-    "Type TOTP") run_action type-totp ;;
-    Fields) run_action fields ;;
-    "Sync vault") run_action sync ;;
+# The value behind one selector from emit_fields. Prints nothing and fails if
+# the selector names nothing, which is how a stale picker (an entry edited in
+# another client since the list was drawn) stops rather than acting blindly.
+resolve_field() {
+  local value
+  case "$1" in
+    username) value=$(jqe '.data.username // empty') ;;
+    password) value=$(jqe '.data.password // empty') ;;
+    notes) value=$(jqe '.notes // empty') ;;
+    totp) value=$(totp_code) || return 1 ;;
+    uri:*) value=$(printf '%s' "$ENTRY" |
+      jq -r --argjson i "${1#uri:}" '(.data.uris // [])[$i].uri // empty' 2>/dev/null) ;;
+    custom:*) value=$(field_value "${1#custom:}") ;;
+    *) return 1 ;;
   esac
+  [[ -z $value ]] && return 1
+  printf '%s' "$value"
 }
 
-# Every action the picker and the shell plugin can invoke. Expects RBW_ARGS,
-# LABEL and ENTRY to be set for the chosen entry.
+# Every action the picker can invoke. Expects RBW_ARGS, LABEL and ENTRY to be
+# set for the chosen entry, and FIELD_REF for the two field actions.
 run_action() {
   local value
   case "$1" in
@@ -530,7 +414,12 @@ run_action() {
     type-totp)
       value=$(totp_code) || die "No TOTP on $LABEL"
       type_secret "$value" ;;
-    fields) browse_fields ;;
+    copy-field)
+      value=$(resolve_field "$FIELD_REF") || die "Nothing stored in that field on $LABEL"
+      copy_secret "$value"; notify "Copied $(field_label "$FIELD_REF")" "$LABEL — clears in ${CLEAR_AFTER}s" ;;
+    type-field)
+      value=$(resolve_field "$FIELD_REF") || die "Nothing stored in that field on $LABEL"
+      type_secret "$value" ;;
     sync) sync_vault ;;
     *) die "Unknown action: $1" ;;
   esac
@@ -567,21 +456,35 @@ case "${1-}" in
   forget)
     assoc_forget "${2-}"
     exit 0 ;;
+  fields)
+    NAME=${2-}
+    USERNAME=${3-}
+    FOLDER=${4-}
+    [[ -n $NAME ]] ||
+      { echo "usage: omarchy-rbw fields <name> [user] [folder]" >&2; exit 2; }
+    ensure_unlocked
+    set_rbw_args
+    LABEL=$NAME
+    [[ -n $FOLDER ]] && LABEL="$FOLDER/$NAME"
+    ENTRY=$(rbw get --raw --full "${RBW_ARGS[@]}" 2>/dev/null) || die "Could not read $LABEL"
+    [[ -z $ENTRY ]] && die "Could not read $LABEL"
+    emit_fields
+    printf '\n'
+    exit 0 ;;
   act)
     action=${2-}
     NAME=${3-}
     USERNAME=${4-}
     FOLDER=${5-}
     CONTEXT_KEY=${6-}
+    FIELD_REF=${7-}
     [[ -n $action && -n $NAME ]] ||
-      { echo "usage: omarchy-rbw act <action> <name> <user> <folder> [context-key]" >&2; exit 2; }
+      { echo "usage: omarchy-rbw act <action> <name> <user> <folder> [context-key] [field-ref]" >&2; exit 2; }
     # Using an entry while a window is focused is the teaching signal. The key
     # is the one resolved when the list was drawn, so nothing here re-reads a
     # focus that has already moved on.
     [[ $action != sync ]] && assoc_write "$CONTEXT_KEY" "$NAME"
-    RBW_ARGS=("$NAME")
-    [[ -n $USERNAME ]] && RBW_ARGS+=("$USERNAME")
-    [[ -n $FOLDER ]] && RBW_ARGS+=(--folder "$FOLDER")
+    set_rbw_args
     LABEL=$NAME
     [[ -n $FOLDER ]] && LABEL="$FOLDER/$NAME"
     if [[ $action != sync ]]; then
@@ -594,22 +497,18 @@ case "${1-}" in
   sync) sync_vault; exit 0 ;;
   lock) rbw lock >/dev/null 2>&1; notify "Vault locked"; exit 0 ;;
   unlock) ensure_unlocked; notify "Vault unlocked"; exit 0 ;;
-  ""|pick) ;;
+  ""|pick)
+    # The picker is the shell overlay; this script provides its rows and does
+    # its work. Asking for it by hand summons that rather than drawing a second,
+    # divergent picker of our own. The id comes from the manifest we ship beside,
+    # so it cannot drift from the plugin the shell actually loaded.
+    id=$(jq -r '.id // empty' "${SELF%/bin/*}/manifest.json" 2>/dev/null)
+    [[ -n $id ]] || die "Could not read the plugin id from manifest.json"
+    omarchy-shell shell summon "$id" '{}' >/dev/null 2>&1 ||
+      die "The Omarchy shell is not running"
+    exit 0 ;;
   -h|--help|help)
-    sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
     exit 0 ;;
   *) echo "omarchy-rbw: unknown command '$1'" >&2; exit 2 ;;
 esac
-
-ensure_unlocked
-pick_entry
-
-LABEL=$NAME
-[[ -n $FOLDER ]] && LABEL="$FOLDER/$NAME"
-
-ENTRY=$(rbw get --raw --full "${RBW_ARGS[@]}" 2>/dev/null) || die "Could not read $LABEL"
-[[ -z $ENTRY ]] && die "Could not read $LABEL"
-
-assoc_write "${CONTEXT_KEY:-}" "$NAME"
-
-entry_actions

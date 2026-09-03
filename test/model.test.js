@@ -1,0 +1,254 @@
+// Tests for Model.js, the plugin's display model.
+//
+//   node --test
+//
+// Model.js is pure by design, so it needs no QML, no shell and no vault: the
+// ranking rules that decide what you actually see are exercised here rather
+// than by opening the picker and squinting at it.
+
+const test = require("node:test")
+const assert = require("node:assert/strict")
+
+const Model = require("../Model.js")
+
+const SEP = "\u001f"
+
+// A row as `omarchy-rbw list` emits one.
+function row(name, sub, extra) {
+  return Object.assign({ name: name, user: "", folder: "", sub: sub || "", glyph: "" }, extra || {})
+}
+
+function names(rows) {
+  return rows.map(function (r) { return r.name })
+}
+
+test("parseList reads a well-formed payload", function () {
+  const parsed = Model.parseList(JSON.stringify({
+    context: { key: "firefox:github.com", label: "github.com" },
+    rows: [row("GitHub", "andre")],
+    suggested: [row("GitHub", "andre")],
+    locked: false
+  }))
+
+  assert.equal(parsed.rows.length, 1)
+  assert.equal(parsed.suggested.length, 1)
+  assert.equal(parsed.contextKey, "firefox:github.com")
+  assert.equal(parsed.contextLabel, "github.com")
+  assert.equal(parsed.locked, false)
+})
+
+test("parseList treats unusable input as an empty vault rather than throwing", function () {
+  // A truncated read, a helper that died mid-write, and a locked vault all have
+  // to arrive as "nothing to draw" — the overlay has no other way to cope.
+  for (const raw of ["", null, undefined, "not json", "{", "[]", "null"]) {
+    const parsed = Model.parseList(raw)
+    assert.deepEqual(parsed.rows, [], "rows for " + JSON.stringify(raw))
+    assert.deepEqual(parsed.suggested, [])
+    assert.equal(parsed.contextKey, "")
+    assert.equal(parsed.contextLabel, "")
+    assert.equal(parsed.locked, false)
+  }
+})
+
+test("parseList reports a locked vault", function () {
+  const parsed = Model.parseList(JSON.stringify({
+    context: { key: "", label: "", muted: true }, suggested: [], rows: [], locked: true
+  }))
+  assert.equal(parsed.locked, true)
+  assert.deepEqual(parsed.rows, [])
+})
+
+test("parseList defaults every missing key", function () {
+  const parsed = Model.parseList("{}")
+  assert.deepEqual(parsed.rows, [])
+  assert.equal(parsed.contextKey, "")
+  assert.equal(parsed.locked, false)
+})
+
+test("parseList survives rows that are not an array", function () {
+  const parsed = Model.parseList(JSON.stringify({ rows: "nope", suggested: 7 }))
+  assert.deepEqual(parsed.rows, [])
+  assert.deepEqual(parsed.suggested, [])
+})
+
+test("rowKey separates two entries that share a name", function () {
+  // A vault can hold "Google" in work/ and in private/. Keyed on name alone,
+  // pinning one as a suggestion would silently drop the other from the list.
+  assert.notEqual(Model.rowKey(row("Google", "work")), Model.rowKey(row("Google", "private")))
+  assert.equal(Model.rowKey(row("Google", "work")), Model.rowKey(row("Google", "work")))
+})
+
+test("rowKey tolerates a missing row or missing fields", function () {
+  assert.equal(Model.rowKey(null), "")
+  assert.equal(Model.rowKey(undefined), "")
+  assert.equal(Model.rowKey({}), SEP)
+})
+
+test("displayRows puts suggestions first and does not repeat them", function () {
+  const rows = [row("Amazon", "a"), row("GitHub", "andre"), row("Zoom", "z")]
+  const out = Model.displayRows(rows, [row("GitHub", "andre")], "")
+
+  assert.deepEqual(names(out), ["GitHub", "Amazon", "Zoom"])
+  assert.equal(out.length, 3, "GitHub must not appear twice")
+  assert.equal(out[0].suggested, true)
+  assert.equal(out[1].suggested, false)
+})
+
+test("displayRows stops pinning suggestions as soon as the user types", function () {
+  // Suggestions are an opening offer, not a filter. Once there is a query the
+  // list is the user's again: the suggested entry keeps its alphabetical place
+  // and loses the marker, and a query it does not match excludes it outright.
+  const rows = [row("Amazon", "shopping"), row("GitHub", "andre")]
+  const suggested = [row("GitHub", "andre")]
+
+  const matching = Model.displayRows(rows, suggested, "git")
+  assert.deepEqual(names(matching), ["GitHub"])
+  assert.equal(matching[0].suggested, false, "no marker once there is a query")
+
+  const excluded = Model.displayRows(rows, suggested, "amazon")
+  assert.deepEqual(names(excluded), ["Amazon"], "a suggestion the query misses is gone")
+})
+
+test("displayRows ranks a name match above a subtext match", function () {
+  // Typing "gmail" should surface the entry called Gmail ahead of the many
+  // entries that merely use a gmail address as their username.
+  const rows = [
+    row("Airbnb", "someone@gmail.com"),
+    row("Gmail", "andre"),
+    row("Netflix", "other@gmail.com")
+  ]
+
+  assert.deepEqual(names(Model.displayRows(rows, [], "gmail")), ["Gmail", "Airbnb", "Netflix"])
+})
+
+test("displayRows matching is case-insensitive and ignores surrounding space", function () {
+  const rows = [row("GitHub", "andre")]
+  for (const query of ["github", "GITHUB", "  GitHub  ", "hub"]) {
+    assert.deepEqual(names(Model.displayRows(rows, [], query)), ["GitHub"], "query " + JSON.stringify(query))
+  }
+})
+
+test("displayRows returns nothing when the query matches nothing", function () {
+  assert.deepEqual(Model.displayRows([row("GitHub", "andre")], [], "zzz"), [])
+})
+
+test("displayRows skips rows and suggestions with no name", function () {
+  const rows = [row("GitHub", "andre"), { sub: "orphan" }, null, row("", "empty")]
+  const out = Model.displayRows(rows, [null, { sub: "x" }], "")
+
+  assert.deepEqual(names(out), ["GitHub"])
+})
+
+test("displayRows carries the learned flag through", function () {
+  const out = Model.displayRows([], [row("GitHub", "andre", { learned: true })], "")
+  assert.equal(out[0].learned, true)
+  assert.equal(out[0].suggested, true)
+})
+
+const ROLES = ["folder", "glyph", "learned", "name", "ref", "sub", "suggested", "user"]
+
+test("displayRows emits every role as a string so the ListModel keeps its shape", function () {
+  // QML infers a ListModel's roles from the first row appended. A later row
+  // carrying undefined or a number where the first had a string loses the key.
+  const out = Model.displayRows([{ name: "Sparse" }], [], "")
+
+  assert.deepEqual(Object.keys(out[0]).sort(), ROLES)
+  for (const key of ["name", "user", "folder", "sub", "glyph", "ref"]) {
+    assert.equal(typeof out[0][key], "string", key + " must be a string")
+  }
+  assert.equal(typeof out[0].suggested, "boolean")
+  assert.equal(typeof out[0].learned, "boolean")
+})
+
+test("entry rows and field rows present identical roles", function () {
+  // The picker pours both into one ListModel. If the two shapes differed, the
+  // roles fixed by whichever was appended first would drop keys from the other.
+  const entry = Model.displayRows([{ name: "GitHub" }], [], "")[0]
+  const field = Model.parseFields(JSON.stringify({
+    fields: [{ name: "Password", ref: "password", sub: "hidden", glyph: "x" }]
+  }))[0]
+
+  assert.deepEqual(Object.keys(entry).sort(), Object.keys(field).sort())
+})
+
+test("an entry row carries an empty ref", function () {
+  assert.equal(Model.displayRows([{ name: "GitHub" }], [], "")[0].ref, "")
+})
+
+test("displayRows accepts junk where it expects arrays", function () {
+  assert.deepEqual(Model.displayRows(null, null, ""), [])
+  assert.deepEqual(Model.displayRows("nope", 7, ""), [])
+  assert.deepEqual(Model.displayRows(undefined, undefined, undefined), [])
+})
+
+test("displayRows keeps the vault's order when there is no query", function () {
+  const rows = [row("zeta"), row("alpha"), row("Mid")]
+  // The helper already sorted; the model must not re-sort and undo it.
+  assert.deepEqual(names(Model.displayRows(rows, [], "")), ["zeta", "alpha", "Mid"])
+})
+
+test("clampIndex holds the cursor inside a list that changed size", function () {
+  assert.equal(Model.clampIndex(5, 3), 2, "past the end lands on the last row")
+  assert.equal(Model.clampIndex(-1, 3), 0)
+  assert.equal(Model.clampIndex(1, 3), 1, "an in-range cursor is left alone")
+  assert.equal(Model.clampIndex(0, 0), 0, "an empty list has no cursor to keep")
+  assert.equal(Model.clampIndex(4, 0), 0)
+})
+
+test("parseFields reads labels, selectors and hints", function () {
+  const fields = Model.parseFields(JSON.stringify({
+    fields: [
+      { name: "Password", ref: "password", sub: "hidden", glyph: "x" },
+      { name: "URI 1", ref: "uri:0", sub: "uri" }
+    ]
+  }))
+
+  assert.deepEqual(fields.map(function (f) { return f.name }), ["Password", "URI 1"])
+  assert.deepEqual(fields.map(function (f) { return f.ref }), ["password", "uri:0"])
+  assert.equal(fields[0].sub, "hidden")
+  assert.equal(fields[1].glyph, "", "a missing glyph is empty, never undefined")
+})
+
+test("parseFields drops a field with no selector", function () {
+  // Without a ref there is no way to ask the helper for the value, so the row
+  // would be a dead end on screen.
+  const fields = Model.parseFields(JSON.stringify({
+    fields: [{ name: "Mystery" }, { name: "Password", ref: "password" }]
+  }))
+
+  assert.deepEqual(fields.map(function (f) { return f.name }), ["Password"])
+})
+
+test("parseFields skips nameless fields and survives junk", function () {
+  assert.deepEqual(Model.parseFields(JSON.stringify({ fields: [{ ref: "password" }, null] })), [])
+  for (const raw of ["", null, undefined, "not json", "{}", "null", JSON.stringify({ fields: "nope" })]) {
+    assert.deepEqual(Model.parseFields(raw), [], "raw " + JSON.stringify(raw))
+  }
+})
+
+test("parseFields never returns a value, even if the helper leaks one", function () {
+  // The helper is the only thing allowed to touch a secret. If a future change
+  // to `omarchy-rbw fields` started emitting values, the model must not carry
+  // them into the shell process, where they would outlive the picker.
+  const fields = Model.parseFields(JSON.stringify({
+    fields: [{ name: "Password", ref: "password", value: "hunter2", password: "hunter2" }]
+  }))
+
+  assert.deepEqual(Object.keys(fields[0]).sort(), ROLES)
+  assert.equal(JSON.stringify(fields).indexOf("hunter2"), -1)
+})
+
+test("field rows can be filtered by the same ranking the entry list uses", function () {
+  // Field mode reuses displayRows, so typing narrows the field list too.
+  const fields = Model.parseFields(JSON.stringify({
+    fields: [
+      { name: "Password", ref: "password", sub: "hidden" },
+      { name: "Username", ref: "username", sub: "text" },
+      { name: "Recovery", ref: "custom:Recovery", sub: "hidden" }
+    ]
+  }))
+
+  assert.deepEqual(names(Model.displayRows(fields, [], "user")), ["Username"])
+  // A name match still beats a match that only landed in the hint.
+  assert.deepEqual(names(Model.displayRows(fields, [], "hidden")), ["Password", "Recovery"])
+})

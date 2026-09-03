@@ -4,6 +4,7 @@ import Quickshell.Wayland
 import QtQuick
 import qs.Commons
 import qs.Ui
+import "Model.js" as Model
 
 // Bitwarden (rbw) vault picker.
 //
@@ -48,9 +49,18 @@ Item {
   property bool locked: false
   property bool unlocking: false
 
+  // Field mode: the same card, listing what one entry stores rather than the
+  // vault. `fieldEntry` is the row we descended from, kept so an action can
+  // name its entry and so Escape has somewhere to go back to.
+  property bool fieldMode: false
+  property var fields: []
+  property var fieldEntry: null
+  property string entryFilterText: ""
+
   // Suggestions are an opening offer, not a filter: the moment you type, the
   // list is yours again and the banner gets out of the way.
-  readonly property bool showSuggestions: root.suggested.length > 0 && root.filterText.length === 0
+  readonly property bool showSuggestions: !root.fieldMode
+    && root.suggested.length > 0 && root.filterText.length === 0
 
   // Shares the [menu] surface tokens, so any theme that styles the Omarchy
   // menu styles this the same way.
@@ -89,7 +99,9 @@ Item {
     : Math.max(rowHeight, Math.min(displayModel.count * rowPitch - rowSpacing, fittedListHeight))
   property int cardHeight: chromeHeight + listHeight
 
-  readonly property string hints: "Enter autotype   Alt+2 user   Alt+3 pass   Alt+4 totp   Alt+c/u/t copy   Alt+m fields   Alt+p pin   Alt+s sync"
+  readonly property string entryHints: "Enter autotype   Alt+2 user   Alt+3 pass   Alt+4 totp   Alt+c/u/t copy   Alt+m fields   Alt+p pin   Alt+s sync"
+  readonly property string fieldHints: "Enter copy   Alt+c copy   Alt+t type   Esc back"
+  readonly property string hints: root.fieldMode ? root.fieldHints : root.entryHints
 
   readonly property string suggestGlyph: "\uf0eb"
   readonly property string learnedGlyph: "\uf005"
@@ -104,7 +116,11 @@ Item {
 
   function reveal() {
     root.opened = true
+    root.fieldMode = false
+    root.fields = []
+    root.fieldEntry = null
     root.filterText = ""
+    root.entryFilterText = ""
     root.selectedIndex = 0
     root.cursorActive = true
     root.reload()
@@ -136,75 +152,39 @@ Item {
   }
 
   function loadRows(raw) {
-    var parsed = null
-    try {
-      parsed = JSON.parse(raw || "null")
-    } catch (e) {
-      parsed = null
-    }
-    var ctx = (parsed && parsed.context) || {}
-    root.rows = (parsed && Array.isArray(parsed.rows)) ? parsed.rows : []
-    root.suggested = (parsed && Array.isArray(parsed.suggested)) ? parsed.suggested : []
-    root.contextKey = String(ctx.key || "")
-    root.contextLabel = String(ctx.label || "")
-    root.locked = !!(parsed && parsed.locked)
+    var parsed = Model.parseList(raw)
+    root.rows = parsed.rows
+    root.suggested = parsed.suggested
+    root.contextKey = parsed.contextKey
+    root.contextLabel = parsed.contextLabel
+    root.locked = parsed.locked
     root.loading = false
     root.rebuildDisplay()
   }
 
-  function rowKey(row) {
-    return String(row.name || "") + "\u001f" + String(row.sub || "")
-  }
-
-  // A name match beats a match that only landed in the subtext, so typing
-  // "gmail" surfaces the entry called Gmail before the 160 rows that merely
-  // use a gmail address.
   function rebuildDisplay() {
-    var query = root.filterText.trim().toLowerCase()
-    var primary = []
-    var secondary = []
-    var pinned = {}
+    // Field rows arrive in the entry-row shape, so one model, one delegate and
+    // one filter serve both lists. Fields have no suggestions to pin.
+    var rows = root.fieldMode
+      ? Model.displayRows(root.fields, [], root.filterText)
+      : Model.displayRows(root.rows, root.suggested, root.filterText)
 
-    // Matches for the focused window go to the top and leave their place in the
-    // alphabet, so the same entry is never on screen twice.
-    if (root.showSuggestions) {
-      for (var s = 0; s < root.suggested.length; s++) {
-        var hit = root.suggested[s]
-        if (!hit || !hit.name) continue
-        pinned[root.rowKey(hit)] = true
-        primary.push(hit)
-      }
-    }
-
-    for (var i = 0; i < root.rows.length; i++) {
-      var row = root.rows[i]
-      if (!row || !row.name) continue
-      if (pinned[root.rowKey(row)]) continue
-      if (!query) {
-        primary.push(row)
-        continue
-      }
-      if (String(row.name).toLowerCase().indexOf(query) >= 0) primary.push(row)
-      else if (String(row.sub || "").toLowerCase().indexOf(query) >= 0) secondary.push(row)
-    }
-
-    var out = primary.concat(secondary)
     displayModel.clear()
-    for (var j = 0; j < out.length; j++) {
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i]
       displayModel.append({
-        name: String(out[j].name || ""),
-        user: String(out[j].user || ""),
-        folder: String(out[j].folder || ""),
-        sub: String(out[j].sub || ""),
-        glyph: String(out[j].glyph || ""),
-        suggested: pinned[root.rowKey(out[j])] === true,
-        learned: out[j].learned === true
+        name: row.name,
+        user: row.user,
+        folder: row.folder,
+        sub: row.sub,
+        glyph: row.glyph,
+        ref: row.ref,
+        suggested: row.suggested,
+        learned: row.learned
       })
     }
 
-    if (displayModel.count === 0) root.selectedIndex = 0
-    else if (root.selectedIndex >= displayModel.count) root.selectedIndex = displayModel.count - 1
-    else if (root.selectedIndex < 0) root.selectedIndex = 0
+    root.selectedIndex = Model.clampIndex(root.selectedIndex, displayModel.count)
     root.cursorActive = displayModel.count > 0
 
     Qt.callLater(function() {
@@ -248,23 +228,83 @@ Item {
     root.rebuildDisplay()
   }
 
+  function currentRow() {
+    if (!root.cursorActive || root.selectedIndex < 0 || root.selectedIndex >= displayModel.count) return null
+    return displayModel.get(root.selectedIndex) || null
+  }
+
   // Actions are argv, never a shell string: an entry named `; rm -rf ~` is
   // just an awkward name.
-  function act(action) {
-    if (!root.cursorActive || root.selectedIndex < 0 || root.selectedIndex >= displayModel.count) return
-    var row = displayModel.get(root.selectedIndex)
-    if (!row) return
+  //
+  // In field mode the entry comes from where we descended and the highlighted
+  // row supplies the selector, so one `act` covers both lists.
+  function act(action, fieldRef) {
+    var entry = root.fieldMode ? root.fieldEntry : root.currentRow()
+    if (!entry) return
+
+    // A field action with no selector would reach the helper as "act on
+    // nothing" and close the picker as though it had worked. Stay open and say
+    // so instead: the only way here is a bug on our side.
+    if (root.fieldMode && !fieldRef) {
+      console.warn("rbw: field action", action, "has no selector; not acting")
+      return
+    }
+
     root.dismiss()
-    Quickshell.execDetached([root.helper, "act", action, row.name, row.user, row.folder, root.contextKey])
+    Quickshell.execDetached([root.helper, "act", action,
+      entry.name, entry.user, entry.folder, root.contextKey, fieldRef || ""])
+  }
+
+  // Descend into one entry's fields. The helper answers with labels and
+  // selectors only, so nothing secret crosses into the shell to be listed.
+  function openFields() {
+    if (root.fieldMode || fieldsProc.running) return
+    var row = root.currentRow()
+    if (!row) return
+
+    root.fieldEntry = { name: row.name, user: row.user, folder: row.folder }
+    fieldsProc.collected = ""
+    fieldsProc.command = [root.helper, "fields", row.name, row.user, row.folder]
+    fieldsProc.running = true
+  }
+
+  function loadFields(raw) {
+    var fields = Model.parseFields(raw)
+    if (fields.length === 0) {
+      // An entry with nothing addressable would be an empty card with no way
+      // out but Escape. Stay where we are instead.
+      root.fieldEntry = null
+      return
+    }
+
+    // The entry list's filter is put aside rather than dropped: coming back up
+    // should land where you left, not at the top of 550 rows.
+    root.entryFilterText = root.filterText
+    root.fields = fields
+    root.fieldMode = true
+    root.filterText = ""
+    root.selectedIndex = 0
+    root.cursorActive = true
+    root.rebuildDisplay()
+  }
+
+  function closeFields() {
+    root.fieldMode = false
+    root.fields = []
+    root.fieldEntry = null
+    root.filterText = root.entryFilterText
+    root.entryFilterText = ""
+    root.selectedIndex = 0
+    root.cursorActive = true
+    root.rebuildDisplay()
   }
 
   // "Suggest here": pin the highlighted entry to the focused window without
   // acting on it, for a site whose title matches nothing it stores.
   function pin(remember) {
-    if (!root.contextKey) return
+    if (!root.contextKey || root.fieldMode) return
     if (remember) {
-      if (!root.cursorActive || root.selectedIndex < 0 || root.selectedIndex >= displayModel.count) return
-      var row = displayModel.get(root.selectedIndex)
+      var row = root.currentRow()
       if (!row) return
       Quickshell.execDetached([root.helper, "learn", root.contextKey, row.name])
     } else {
@@ -314,6 +354,19 @@ Item {
         // The summon still marked us open in the shell, so hand that back.
         root.dismiss()
       }
+    }
+  }
+
+  // Labels and selectors for one entry. Values are withheld by the helper, so
+  // what comes back over this pipe is safe to hold and to draw.
+  Process {
+    id: fieldsProc
+    property string collected: ""
+    stdout: SplitParser {
+      onRead: function(data) { fieldsProc.collected += data }
+    }
+    onExited: function(exitCode, exitStatus) {
+      root.loadFields(exitCode === 0 ? fieldsProc.collected : "")
     }
   }
 
@@ -371,14 +424,36 @@ Item {
           var alt = (event.modifiers & Qt.AltModifier) !== 0
 
           if (event.key === Qt.Key_Escape) {
+            // Escape unwinds one step at a time: the filter, then the field
+            // list, then the picker.
             if (root.filterText) root.setFilter("")
+            else if (root.fieldMode) root.closeFields()
             else root.dismiss()
             event.accepted = true
             return
           }
 
+          // Field mode borrows only copy and type. Everything else on the
+          // entry list would either be meaningless here or act on the wrong
+          // thing, so it is left alone rather than silently reinterpreted.
+          if (root.fieldMode) {
+            var field = root.currentRow()
+            if (alt) {
+              switch (event.key) {
+                case Qt.Key_C: root.act("copy-field", field && field.ref); event.accepted = true; return
+                case Qt.Key_3:
+                case Qt.Key_T: root.act("type-field", field && field.ref); event.accepted = true; return
+              }
+            }
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+              root.act("copy-field", field && field.ref)
+              event.accepted = true
+              return
+            }
+          }
+
           // The old rofi-rbw bindings, kept intact.
-          if (alt) {
+          if (alt && !root.fieldMode) {
             switch (event.key) {
               case Qt.Key_1: root.act("autotype"); event.accepted = true; return
               case Qt.Key_2: root.act("type-username"); event.accepted = true; return
@@ -387,7 +462,7 @@ Item {
               case Qt.Key_C: root.act("copy-password"); event.accepted = true; return
               case Qt.Key_U: root.act("copy-username"); event.accepted = true; return
               case Qt.Key_T: root.act("copy-totp"); event.accepted = true; return
-              case Qt.Key_M: root.act("fields"); event.accepted = true; return
+              case Qt.Key_M: root.openFields(); event.accepted = true; return
               case Qt.Key_P: root.pin((event.modifiers & Qt.ShiftModifier) === 0); event.accepted = true; return
               case Qt.Key_S: root.syncVault(); event.accepted = true; return
               case Qt.Key_R: root.reload(); event.accepted = true; return
@@ -443,7 +518,9 @@ Item {
             anchors.right: countText.left
             anchors.rightMargin: Style.space(8)
             anchors.verticalCenter: parent.verticalCenter
-            text: root.filterText || (root.loading ? "Loading vault…" : "Search passwords…")
+            text: root.filterText || (root.fieldMode
+              ? (root.fieldEntry ? root.fieldEntry.name : "Fields")
+              : (root.loading ? "Loading vault…" : "Search passwords…"))
             color: root.foreground
             opacity: root.filterText ? 1 : 0.58
             font.family: root.fontFamily

@@ -1,0 +1,162 @@
+// Display model for the rbw picker: everything between `omarchy-rbw list` and
+// the rows on screen. Pure functions only — no Process, no Quickshell, no
+// filesystem. The overlay owns all I/O and hands the results in, which is what
+// lets this file be required from node and tested on its own.
+//
+// Nothing here ever sees a secret. `omarchy-rbw list` reports names, usernames,
+// folders and URI hosts; passwords, TOTP codes and notes stay in the helper's
+// own short-lived process and never reach the shell.
+
+// One list payload from the helper, normalized so the caller never has to think
+// about a truncated read, a locked vault or a missing key. A parse failure and
+// a locked vault both arrive here as "no rows", which is exactly how the
+// overlay wants to draw them.
+function parseList(raw) {
+  var parsed = null
+  try {
+    parsed = JSON.parse(raw || "null")
+  } catch (e) {
+    parsed = null
+  }
+
+  var context = (parsed && parsed.context) || {}
+
+  return {
+    rows: (parsed && Array.isArray(parsed.rows)) ? parsed.rows : [],
+    suggested: (parsed && Array.isArray(parsed.suggested)) ? parsed.suggested : [],
+    contextKey: String(context.key || ""),
+    contextLabel: String(context.label || ""),
+    locked: !!(parsed && parsed.locked)
+  }
+}
+
+// Identity for de-duplication. Name alone is not unique — a vault can hold two
+// entries called "Google" in different folders — so the subtext joins in, on a
+// unit separator that cannot occur in either half.
+function rowKey(row) {
+  if (!row) return ""
+  return String(row.name || "") + "\u001f" + String(row.sub || "")
+}
+
+// The shape the overlay's ListModel wants. Kept flat and all-strings: a
+// ListModel infers its roles from the first row it is given, so a missing or
+// differently-typed key on a later row would be silently dropped.
+//
+// `ref` is what an entry row does not need and a field row cannot do without:
+// the selector the helper resolves a single field by. Entry rows carry an empty
+// one so both kinds of row present identical roles and can share one model.
+function displayRow(row, suggested) {
+  return {
+    name: String(row.name || ""),
+    user: String(row.user || ""),
+    folder: String(row.folder || ""),
+    sub: String(row.sub || ""),
+    glyph: String(row.glyph || ""),
+    ref: String(row.ref || ""),
+    suggested: suggested === true,
+    learned: row.learned === true
+  }
+}
+
+// The rows to draw, in order.
+//
+// Two rules, in this order:
+//
+// Suggestions for the focused window come first and give up their place in the
+// alphabet, so the credential you came for is already selected and no entry is
+// ever on screen twice. They are an opening offer rather than a filter: pass an
+// empty query to see them, and they fold away as soon as the user types.
+//
+// Then a name match beats a match that only landed in the subtext, so typing
+// "gmail" surfaces the entry called Gmail ahead of the 160 rows that merely use
+// a gmail address.
+function displayRows(rows, suggested, query) {
+  var values = Array.isArray(rows) ? rows : []
+  var hits = Array.isArray(suggested) ? suggested : []
+  var needle = String(query || "").trim().toLowerCase()
+
+  var primary = []
+  var secondary = []
+  var pinned = {}
+
+  if (needle.length === 0) {
+    for (var s = 0; s < hits.length; s++) {
+      var hit = hits[s]
+      if (!hit || !hit.name) continue
+      pinned[rowKey(hit)] = true
+      primary.push(displayRow(hit, true))
+    }
+  }
+
+  for (var i = 0; i < values.length; i++) {
+    var row = values[i]
+    if (!row || !row.name) continue
+    if (pinned[rowKey(row)]) continue
+
+    if (needle.length === 0) {
+      primary.push(displayRow(row, false))
+      continue
+    }
+
+    if (String(row.name).toLowerCase().indexOf(needle) >= 0)
+      primary.push(displayRow(row, false))
+    else if (String(row.sub || "").toLowerCase().indexOf(needle) >= 0)
+      secondary.push(displayRow(row, false))
+  }
+
+  return primary.concat(secondary)
+}
+
+// Where the cursor lands once the list underneath it has changed size. Clamps
+// into range rather than resetting to the top, so narrowing a filter keeps the
+// selection near whatever the user was looking at.
+function clampIndex(index, count) {
+  if (count <= 0) return 0
+  if (index >= count) return count - 1
+  if (index < 0) return 0
+  return index
+}
+
+// The fields of one entry, as `omarchy-rbw fields` reports them: a label, a
+// selector, a glyph and a value-free hint at what is stored. No field value
+// ever appears in this payload — choosing a field here means naming it, and the
+// secret is fetched by a separate `act` in the helper's own short-lived process.
+//
+// Rows come back in the same shape as entry rows, so the picker filters and
+// draws both through one model and one delegate. A field with no selector is
+// dropped: there would be no way to act on it.
+function parseFields(raw) {
+  var parsed = null
+  try {
+    parsed = JSON.parse(raw || "null")
+  } catch (e) {
+    parsed = null
+  }
+
+  var list = (parsed && Array.isArray(parsed.fields)) ? parsed.fields : []
+  var out = []
+
+  for (var i = 0; i < list.length; i++) {
+    var field = list[i]
+    if (!field || !field.name || !field.ref) continue
+    out.push(displayRow({
+      name: field.name,
+      sub: field.sub,
+      glyph: field.glyph,
+      ref: field.ref
+    }, false))
+  }
+
+  return out
+}
+
+if (typeof module !== "undefined") {
+  module.exports = {
+    parseList: parseList,
+    rowKey: rowKey,
+    displayRow: displayRow,
+    displayRows: displayRows,
+    clampIndex: clampIndex,
+    parseFields: parseFields
+  }
+}
