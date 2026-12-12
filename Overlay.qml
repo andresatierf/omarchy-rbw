@@ -154,7 +154,8 @@ Item {
     statusProc.running = true
   }
 
-  function reveal() {
+  // Open the card on a fresh entry list.
+  function showCard() {
     root.opened = true
     root.fieldMode = false
     root.fields = []
@@ -548,7 +549,7 @@ Item {
       root.revealAllowed = status.reveal
       root.revealAfterSeconds = status.revealAfter
       if (status.state === "unlocked") {
-        root.reveal()
+        root.showCard()
       } else {
         // Unlock with nothing of ours on screen, then open on the way back.
         root.unlocking = true
@@ -562,11 +563,11 @@ Item {
     command: [root.helper, "unlock"]
     onExited: function(exitCode, exitStatus) {
       root.unlocking = false
-      var resume = root.resumeAfterUnlock
+      var resuming = root.resumeAfterUnlock
       root.resumeAfterUnlock = false
       if (exitCode === 0) {
-        if (resume) root.resume()
-        else root.reveal()
+        if (resuming) root.resume()
+        else root.showCard()
       } else {
         // A cancelled or failed unlock leaves nothing open: omarchy-rbw has
         // already said why, and opening an empty picker would only be noise.
