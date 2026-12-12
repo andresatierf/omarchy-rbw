@@ -1,0 +1,158 @@
+#!/bin/bash
+
+# Tests for the helper's `reveal` verb, run as a real process.
+#
+#   test/reveal.test.sh
+#
+# `reveal` is the one verb that hands a secret to the overlay, so it is tested
+# from the outside: the whole command, its stdout, its exit code and what it
+# leaves on disk. A stub `rbw` first on PATH serves fixture entries, and
+# XDG_STATE_HOME points at a temporary directory so the associations file the
+# helper would write is one we can watch.
+
+set -uo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+HELPER="$HERE/../bin/omarchy-rbw"
+
+[[ -f $HELPER ]] || { echo "cannot find $HELPER" >&2; exit 1; }
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+STUB_BIN="$TMP/bin"
+ENTRIES="$TMP/entries"
+mkdir -p "$STUB_BIN" "$ENTRIES"
+export STUB_ENTRIES="$ENTRIES"
+export STUB_LOG="$TMP/rbw.log"
+export XDG_STATE_HOME="$TMP/state"
+ASSOC_FILE="$XDG_STATE_HOME/omarchy-rbw/associations.json"
+
+# A stand-in for rbw. It records every call, and `get --raw --full NAME …`
+# prints $STUB_ENTRIES/NAME.json, failing like rbw does when there is no such
+# entry. STUB_BROKEN=1 makes every call fail, as a broken agent would.
+cat > "$STUB_BIN/rbw" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+[[ ${STUB_BROKEN-} == 1 ]] && { echo "rbw: agent error" >&2; exit 1; }
+case "${1-}" in
+  unlocked) exit 0 ;;
+  get)
+    shift
+    name=""
+    while (( $# )); do
+      case "$1" in
+        --raw|--full) ;;
+        --folder) shift ;;
+        *) [[ -z $name ]] && name=$1 ;;
+      esac
+      shift
+    done
+    [[ -f $STUB_ENTRIES/$name.json ]] || { echo "rbw get: no entry found" >&2; exit 1; }
+    cat "$STUB_ENTRIES/$name.json" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$STUB_BIN/rbw"
+
+# notify-send would pop real notifications; the reveal must never send one, so
+# a stub that records calls doubles as a check.
+cat > "$STUB_BIN/notify-send" <<'STUB'
+#!/bin/bash
+printf 'notify %s\n' "$*" >> "$STUB_LOG"
+STUB
+chmod +x "$STUB_BIN/notify-send"
+
+export PATH="$STUB_BIN:$PATH"
+
+cat > "$ENTRIES/Example.json" <<'JSON'
+{
+  "notes": "first line\nsecond line",
+  "data": {
+    "username": "andre@example.com",
+    "password": "correct horse battery",
+    "totp": "JBSWY3DPEHPK3PXP",
+    "uris": [{"uri": "https://example.com"}]
+  },
+  "fields": [
+    {"name": "Account", "type": "text", "value": "acct-12345"},
+    {"name": "Pin Code", "type": "hidden", "value": "8341"}
+  ]
+}
+JSON
+
+PASS=0
+FAIL=0
+
+ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
+no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n     %s\n' "$1" "${2-}"; }
+
+check_eq() {
+  local what="$1" got="$2" want="$3"
+  [[ $got == "$want" ]] && ok "$what" || no "$what" "got [$got] want [$want]"
+}
+
+# Runs the helper, leaving stdout byte for byte in $OUT_FILE and the exit code
+# in $CODE. Command substitution would strip a trailing newline, which is
+# exactly what has to be checked.
+OUT_FILE="$TMP/out"
+run() {
+  : > "$STUB_LOG"
+  "$HELPER" "$@" > "$OUT_FILE" 2>/dev/null
+  CODE=$?
+}
+
+echo "reveal: password"
+run reveal Example "" "" password
+check_eq "exits 0"                         "$CODE" "0"
+check_eq "prints the raw password, no newline" "$(od -An -c "$OUT_FILE" | tr -s ' ')" \
+  "$(printf '%s' 'correct horse battery' | od -An -c | tr -s ' ')"
+check_eq "sends no notification"           "$(grep -c '^notify' "$STUB_LOG")" "0"
+
+run reveal Example "andre@example.com" "" password
+check_eq "a username narrows, still reveals" "$(cat "$OUT_FILE")" "correct horse battery"
+
+echo
+echo "reveal: only the password, in this version"
+for ref in username notes uri:0 "custom:Account" "custom:Pin Code" totp bogus; do
+  run reveal Example "" "" "$ref"
+  check_eq "$ref exits 2"                  "$CODE" "2"
+  check_eq "$ref prints nothing"           "$(wc -c < "$OUT_FILE")" "0"
+done
+
+echo
+echo "reveal: failures"
+run reveal Missing "" "" password
+check_eq "a missing entry exits 1"         "$CODE" "1"
+check_eq "a missing entry prints nothing"  "$(wc -c < "$OUT_FILE")" "0"
+
+STUB_BROKEN=1 run reveal Example "" "" password
+check_eq "an rbw error exits 1"            "$CODE" "1"
+check_eq "an rbw error prints nothing"     "$(wc -c < "$OUT_FILE")" "0"
+
+cat > "$ENTRIES/NoPassword.json" <<'JSON'
+{"notes": "", "data": {"username": "someone", "password": null}, "fields": []}
+JSON
+run reveal NoPassword "" "" password
+check_eq "an entry with no password exits 1" "$CODE" "1"
+check_eq "and prints nothing"              "$(wc -c < "$OUT_FILE")" "0"
+
+echo
+echo "reveal: associations"
+rm -rf "$XDG_STATE_HOME"
+run reveal Example "" "" password
+if [[ -e $ASSOC_FILE ]]; then
+  no "reveal does not create the associations file" "$ASSOC_FILE exists"
+else
+  ok "reveal does not create the associations file"
+fi
+
+mkdir -p "$(dirname "$ASSOC_FILE")"
+printf '%s' '{"version":1,"keys":{"word:github":{"names":["GitHub"],"at":1}}}' > "$ASSOC_FILE"
+BEFORE=$(sha256sum < "$ASSOC_FILE")
+run reveal Example "" "" password
+check_eq "reveal does not change the associations file" "$(sha256sum < "$ASSOC_FILE")" "$BEFORE"
+
+echo
+echo "$PASS passed, $FAIL failed"
+(( FAIL == 0 )) || exit 1
