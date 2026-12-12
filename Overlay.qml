@@ -89,7 +89,7 @@ Item {
   // The reveal settings, learned from `status` on every open. Off hides the
   // Alt+v hint and ignores the key; the helper refuses a reveal regardless.
   property bool revealAllowed: true
-  property int revealAfterSeconds: 15
+  property int revealAfterSeconds: Model.DEFAULT_REVEAL_AFTER
   // How much taller the revealed row is than a normal one, once a long value
   // has wrapped. The list grows by this much so the value is never cut off.
   property int revealExtraHeight: 0

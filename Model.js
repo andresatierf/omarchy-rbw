@@ -191,6 +191,10 @@ function revealAfter(revealed, event) {
   return ""
 }
 
+// How long a revealed value stays on screen when the helper does not say,
+// matching the helper's own default. The overlay starts from this too.
+var DEFAULT_REVEAL_AFTER = 15
+
 // One `omarchy-rbw status` reply: the lock state alone on the first line, then
 // the reveal settings as key=value lines. Anything missing or malformed keeps
 // the helper's own defaults (reveal on, 15s), and a state that is not one the
@@ -203,7 +207,7 @@ function parseStatus(raw) {
   var out = {
     state: ["unlocked", "locked", "unavailable"].indexOf(first) >= 0 ? first : "",
     reveal: true,
-    revealAfter: 15
+    revealAfter: DEFAULT_REVEAL_AFTER
   }
   for (var i = 1; i < lines.length; i++) {
     var m = /^\s*([a-z_]+)=(.*?)\s*$/.exec(lines[i])
@@ -255,6 +259,7 @@ if (typeof module !== "undefined") {
     canReveal: canReveal,
     revealAfter: revealAfter,
     parseStatus: parseStatus,
-    revealResult: revealResult
+    revealResult: revealResult,
+    DEFAULT_REVEAL_AFTER: DEFAULT_REVEAL_AFTER
   }
 }
