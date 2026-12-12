@@ -6,10 +6,12 @@
 #   omarchy-rbw sync         sync the vault
 #   omarchy-rbw unlock       unlock the vault
 #   omarchy-rbw lock         lock the vault
-#   omarchy-rbw status       print unlocked, locked or unavailable
+#   omarchy-rbw status       print unlocked, locked or unavailable, then
+#                            the reveal settings as key=value lines
 #   omarchy-rbw list         rows for the picker, as JSON
 #   omarchy-rbw fields N     what entry N stores, as JSON; secrets masked
 #   omarchy-rbw act A N U F  do A to entry N
+#   omarchy-rbw reveal N U F R  print the masked field R of entry N, raw
 #   omarchy-rbw learn K N    suggest entry N whenever context key K is focused
 #   omarchy-rbw forget K     drop what was learned for context key K
 #
@@ -19,6 +21,7 @@
 # Secrets never reach argv: values are piped into wl-copy and wtype. Copies are
 # marked --sensitive, which makes the Omarchy clipboard plugin skip them
 # (shell/plugins/clipboard/capture.sh), and are cleared again after a delay.
+# `reveal` is the one verb that prints a secret, and only to its caller's pipe.
 
 set -uo pipefail
 
@@ -37,6 +40,22 @@ FOCUS_DELAY=${OMARCHY_RBW_FOCUS_DELAY:-0.3}
 # only field names.
 PREVIEW_CLIP=${OMARCHY_RBW_PREVIEW_CLIP:-120}
 MASK='••••••••'
+
+# Whether `reveal` may print a value at all, and how long the overlay shows one
+# before masking it again. Anything but OMARCHY_RBW_REVEAL=0 allows it; a
+# timeout that is not a whole number of seconds falls back to the default,
+# which matches the clipboard clear.
+REVEAL=1
+[[ ${OMARCHY_RBW_REVEAL-} == 0 ]] && REVEAL=0
+REVEAL_AFTER_DEFAULT=15
+REVEAL_AFTER=${OMARCHY_RBW_REVEAL_AFTER:-$REVEAL_AFTER_DEFAULT}
+[[ $REVEAL_AFTER =~ ^[0-9]+$ && $REVEAL_AFTER -gt 0 ]] || REVEAL_AFTER=$REVEAL_AFTER_DEFAULT
+
+# What `reveal` exits with besides 0 (printed) and 1 (any other failure,
+# usage included). The overlay's Model.revealResult reads the same numbers.
+EXIT_NOT_REVEALABLE=2
+EXIT_LOCKED=3
+EXIT_REVEAL_OFF=4
 
 I_KEY=$''
 I_TOTP=$''
@@ -304,9 +323,10 @@ vault_context() {
 
 jqe() { printf '%s' "$ENTRY" | jq -r "$1" 2>/dev/null; }
 
-field_value() {
-  printf '%s' "$ENTRY" | jq -r --arg n "$1" \
-    '[(.fields // [])[]] | map(select(.name == $n)) | .[0].value // empty' 2>/dev/null
+# One attribute (value, type, ...) of the first custom field named $1.
+field_attr() {
+  printf '%s' "$ENTRY" | jq -r --arg n "$1" --arg a "$2" \
+    '[(.fields // [])[]] | map(select(.name == $n)) | .[0][$a] // empty' 2>/dev/null
 }
 
 totp_code() {
@@ -347,6 +367,8 @@ emit_fields() {
     --arg g_note "$I_NOTE" --arg g_uri "$I_URI" \
     --arg g_hidden "$I_HIDDEN" --arg g_field "$I_FIELDS" '
     def field($name; $ref; $sub; $glyph): {name: $name, ref: $ref, sub: $sub, glyph: $glyph};
+    # A masked row says so: it is the only kind `reveal` will answer for.
+    def masked: . + {masked: true};
 
     # A preview is one line and bounded. Rows are a single elided line anyway,
     # and the cap is what keeps a long note from being handed to the shell
@@ -366,12 +388,12 @@ emit_fields() {
       # The password is named, never shown. The mask is fixed-width rather than
       # drawn to length: how long a password is, is itself worth not saying.
       (if (.data.password // "") != "" then
-        field("Password"; "password"; $mask; $g_key) else empty end),
+        field("Password"; "password"; $mask; $g_key) | masked else empty end),
 
       # A TOTP preview would be a working second factor on screen, and stale by
       # the time it was read.
       (if .data.totp then
-        field("TOTP"; "totp"; "generated on demand"; $g_totp) else empty end),
+        field("TOTP"; "totp"; "generated on demand"; $g_totp) | masked else empty end),
 
       (if (.notes // "") != "" then
         field("Notes"; "notes"; (.notes | preview); $g_note) else empty end),
@@ -386,9 +408,8 @@ emit_fields() {
        | select((.value // "") | length > 0)
        | select((.name // "") != "")
        | (.type // "") as $type
-       | field(.name; "custom:\(.name)";
-               (if $type == "hidden" then $mask else (.value | preview) end);
-               (if $type == "hidden" then $g_hidden else $g_field end)))
+       | if $type == "hidden" then field(.name; "custom:\(.name)"; $mask; $g_hidden) | masked
+         else field(.name; "custom:\(.name)"; (.value | preview); $g_field) end)
     ] | {fields: .}' 2>/dev/null
 }
 
@@ -418,7 +439,7 @@ resolve_field() {
     totp) value=$(totp_code) || return 1 ;;
     uri:*) value=$(printf '%s' "$ENTRY" |
       jq -r --argjson i "${1#uri:}" '(.data.uris // [])[$i].uri // empty' 2>/dev/null) ;;
-    custom:*) value=$(field_value "${1#custom:}") ;;
+    custom:*) value=$(field_attr "${1#custom:}" value) ;;
     *) return 1 ;;
   esac
   [[ -z $value ]] && return 1
@@ -464,6 +485,36 @@ run_action() {
   esac
 }
 
+# The value behind one masked row, for the overlay to show on request. Only the
+# rows emit_fields masks may be revealed; anything else is refused, so
+# which values can reach the screen is still decided here and nowhere else.
+#
+# It never unlocks. The overlay holds exclusive keyboard focus while it waits,
+# so a pinentry opened from here would sit behind it, unreachable. A locked
+# vault exits EXIT_LOCKED instead, and the overlay runs its own unlock flow.
+# Returns 0 printed, 1 any other failure, or EXIT_NOT_REVEALABLE / EXIT_LOCKED;
+# EXIT_REVEAL_OFF comes from the caller.
+reveal_field() {
+  local ref="$1" value
+  case "$ref" in
+    password|totp|custom:*) ;;
+    *) return $EXIT_NOT_REVEALABLE ;;
+  esac
+  command -v rbw >/dev/null 2>&1 || return 1
+  rbw unlocked >/dev/null 2>&1 || return $EXIT_LOCKED
+  set_rbw_args
+  ENTRY=$(rbw get --raw --full "${RBW_ARGS[@]}" 2>/dev/null) || return 1
+  [[ -z $ENTRY ]] && return 1
+  # A custom field is masked only when rbw types it hidden; any other type is
+  # already on screen in the field list, so it is not a reveal at all.
+  if [[ $ref == custom:* ]]; then
+    [[ $(field_attr "${ref#custom:}" type) == hidden ]] || return $EXIT_NOT_REVEALABLE
+  fi
+  # For totp this is the code rbw computes now, never the stored seed.
+  value=$(resolve_field "$ref") || return 1
+  printf '%s' "$value"
+}
+
 sync_vault() {
   ensure_unlocked
   if rbw sync >/dev/null 2>&1; then
@@ -486,8 +537,10 @@ case "${1-}" in
     vault_context
     exit 0 ;;
   status)
+    # The lock state stays alone on the first line; the reveal settings the
+    # overlay learns on every open follow as key=value lines.
     vault_status
-    printf '\n'
+    printf '\nreveal=%s\nreveal_after=%s\n' "$REVEAL" "$REVEAL_AFTER"
     exit 0 ;;
   learn)
     assoc_write "${2-}" "${3-}"
@@ -533,6 +586,20 @@ case "${1-}" in
     fi
     run_action "$action"
     exit 0 ;;
+  reveal)
+    # The one verb whose output is a secret: the overlay asked to show it.
+    # It prints the value and nothing else — no notification, no clipboard,
+    # no association learned, and no prompt for the master password.
+    NAME=${2-}
+    USERNAME=${3-}
+    FOLDER=${4-}
+    REF=${5-}
+    # Turned off means off for every call, whatever the overlay believes.
+    (( REVEAL )) || exit $EXIT_REVEAL_OFF
+    [[ -n $NAME && -n $REF ]] ||
+      { echo "usage: omarchy-rbw reveal <name> <user> <folder> <ref>" >&2; exit 1; }
+    reveal_field "$REF"
+    exit $? ;;
   sync) sync_vault; exit 0 ;;
   lock) rbw lock >/dev/null 2>&1; notify "Vault locked"; exit 0 ;;
   unlock) ensure_unlocked; notify "Vault unlocked"; exit 0 ;;
@@ -547,7 +614,7 @@ case "${1-}" in
       die "The Omarchy shell is not running"
     exit 0 ;;
   -h|--help|help)
-    sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
     exit 0 ;;
   *) echo "omarchy-rbw: unknown command '$1'" >&2; exit 2 ;;
 esac

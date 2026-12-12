@@ -12,9 +12,19 @@ import "Model.js" as Model
 // short-lived process. What the overlay holds is whatever that helper chose to
 // send: entry names, usernames, folders, and — in the field list — a preview of
 // each value it judged safe to show. The password, any field rbw marks hidden,
-// and the TOTP code arrive masked, so no secret is ever in this long-lived
-// process to be shown, logged, or left behind. The overlay cannot ask for more
-// than it was given; `emit_fields` in the helper is the whole of that policy.
+// and the TOTP code arrive masked; `emit_fields` in the helper is the whole of
+// that policy.
+//
+// The security rule: this overlay receives one secret, only when the user
+// explicitly asks for it, and drops it as soon as possible. That is a
+// deliberate loosening of the original rule, "the overlay never receives a
+// secret". Alt+v in field mode runs `omarchy-rbw reveal` for the selected
+// masked row and holds the answer in `revealState` — never in
+// the field list or the display model. `Model.revealAfter` decides when it is
+// dropped, which is on anything else the user does: moving the selection,
+// editing the filter, leaving field mode, closing, or any copy or type — and
+// after OMARCHY_RBW_REVEAL_AFTER seconds regardless. OMARCHY_RBW_REVEAL=0 turns
+// reveal off; both settings come from `omarchy-rbw status` on every open.
 //
 // `omarchy-rbw list` also reports which entries suit the focused window, so the
 // credential you came for is usually the one already selected. Picking an entry
@@ -52,6 +62,9 @@ Item {
   property bool loading: false
   property bool locked: false
   property bool unlocking: false
+  // Set while an unlock started by Alt+v runs: on success the card comes back
+  // as it was, on the same field list and row, rather than opening afresh.
+  property bool resumeAfterUnlock: false
 
   // Field mode: the same card, listing what one entry stores rather than the
   // vault. `fieldEntry` is the row we descended from, kept so an action can
@@ -60,6 +73,25 @@ Item {
   property var fields: []
   property var fieldEntry: null
   property string entryFilterText: ""
+
+  // The one secret the overlay may hold: which row Alt+v is about, and either
+  // that it is still being fetched (`pending`), its value, or why it failed
+  // (`note`, shown beside the mask). Kept here, beside the model rather than in
+  // it, so no list or ListModel ever carries the value, and always replaced
+  // whole, so masking is one assignment and bindings see every change.
+  // `revealGeneration` moves on every mask, so an answer that arrives after it
+  // is recognised and thrown away.
+  readonly property var noReveal: ({ ref: "", pending: false, value: "", note: "" })
+  property var revealState: root.noReveal
+  property int revealGeneration: 0
+  // The reveal settings, learned from `status` on every open. Off hides the
+  // Alt+v hint and ignores the key; the helper refuses a reveal regardless.
+  property bool revealAllowed: true
+  property int revealAfterSeconds: Model.DEFAULT_REVEAL_AFTER
+  // How much taller the revealed row is than a normal one, once a long value
+  // has wrapped. The list grows by this much, up to maxListHeight; past that
+  // keepRevealedInView scrolls the row into view instead.
+  property int revealExtraHeight: 0
 
   // Suggestions are an opening offer, not a filter: the moment you type, the
   // list is yours again and the banner gets out of the way.
@@ -100,11 +132,14 @@ Item {
   readonly property int fittedListHeight: Math.floor((maxListHeight + rowSpacing) / rowPitch) * rowPitch - rowSpacing
   readonly property int listHeight: displayModel.count === 0
     ? Math.min(maxListHeight, rowPitch * 3)
-    : Math.max(rowHeight, Math.min(displayModel.count * rowPitch - rowSpacing, fittedListHeight))
+    : Math.min(maxListHeight, root.revealExtraHeight
+        + Math.max(rowHeight, Math.min(displayModel.count * rowPitch - rowSpacing, fittedListHeight)))
   property int cardHeight: chromeHeight + listHeight
 
   readonly property string entryHints: "Enter autotype   Alt+2 user   Alt+3 pass   Alt+4 totp   Alt+c/u/t copy   Alt+m fields   Alt+p pin   Alt+s sync"
-  readonly property string fieldHints: "Enter copy   Alt+c copy   Alt+t type   Esc back"
+  readonly property string fieldHints: "Enter copy   Alt+c copy   Alt+t type   "
+    + (root.revealAllowed ? "Alt+v " + (root.revealState.value !== "" ? "hide" : "reveal") + "   " : "")
+    + "Esc back"
   readonly property string hints: root.fieldMode ? root.fieldHints : root.entryHints
 
   readonly property string suggestGlyph: "\uf0eb"
@@ -118,7 +153,8 @@ Item {
     statusProc.running = true
   }
 
-  function reveal() {
+  // Open the card on a fresh entry list.
+  function showCard() {
     root.opened = true
     root.fieldMode = false
     root.fields = []
@@ -133,10 +169,12 @@ Item {
   }
 
   function close() {
+    root.revealEvent("close")
     root.opened = false
   }
 
   function dismiss() {
+    root.revealEvent("close")
     root.opened = false
     if (root.shell && typeof root.shell.hide === "function")
       root.shell.hide((root.manifest && root.manifest.id) || "io.github.andresatierf.rbw")
@@ -189,7 +227,8 @@ Item {
         glyph: row.glyph,
         ref: row.ref,
         suggested: row.suggested,
-        learned: row.learned
+        learned: row.learned,
+        masked: row.masked
       })
     }
 
@@ -234,6 +273,7 @@ Item {
   }
 
   function setFilter(nextFilter) {
+    root.revealEvent("filter")
     root.filterText = nextFilter
     root.selectedIndex = 0
     root.cursorActive = true
@@ -275,6 +315,7 @@ Item {
       return
     }
 
+    root.revealEvent("act")
     root.dismiss()
     Quickshell.execDetached([root.helper, "act", action,
       entry.name, entry.user, entry.folder, root.contextKey, fieldRef || ""])
@@ -314,6 +355,7 @@ Item {
   }
 
   function closeFields() {
+    root.revealEvent("leave-fields")
     root.fieldMode = false
     root.fields = []
     root.fieldEntry = null
@@ -323,6 +365,125 @@ Item {
     root.cursorActive = true
     root.rebuildDisplay()
   }
+
+  // Reveal. Every event that could end a reveal is reported here, and
+  // Model.revealAfter says which row, if any, should show its value afterwards.
+  // Anything but the row already showing means mask first: one value at a time.
+  function revealEvent(type, row) {
+    var state = root.revealState
+    var shown = state.pending || state.value !== "" ? state.ref : ""
+    var next = Model.revealAfter(shown, { type: type, row: row })
+    if (next === shown) return
+    root.maskReveal()
+    if (next !== "") root.requestReveal(next)
+  }
+
+  function toggleReveal() {
+    if (!root.fieldMode || !root.fieldEntry || !root.revealAllowed) return
+    root.revealEvent("toggle", root.currentRow())
+  }
+
+  // Drop the secret: the state emptied, any reveal still running killed, and
+  // whatever it might still say marked stale.
+  function maskReveal() {
+    root.revealGeneration++
+    root.revealState = root.noReveal
+    revealTimer.stop()
+    if (revealProc.running) revealProc.running = false
+  }
+
+  function requestReveal(ref) {
+    root.revealState = { ref: ref, pending: true, value: "", note: "" }
+    // A reveal being killed finishes in its own time; the next one starts from
+    // its exit handler instead.
+    if (!revealProc.running) root.launchReveal()
+  }
+
+  function launchReveal() {
+    var entry = root.fieldEntry
+    if (!entry || !root.revealState.pending || revealProc.running) return
+    revealProc.ref = root.revealState.ref
+    revealProc.generation = root.revealGeneration
+    revealProc.exitSeen = false
+    revealProc.streamSeen = false
+    revealProc.value = ""
+    // argv, never a shell string, and the value only ever comes back on stdout.
+    revealProc.command = [root.helper, "reveal", entry.name, entry.user, entry.folder, revealProc.ref]
+    revealProc.running = true
+  }
+
+  // Runs once both the exit code and the whole of stdout are in, in whichever
+  // order the two arrive.
+  function finishReveal() {
+    if (!revealProc.exitSeen || !revealProc.streamSeen) return
+    var ref = revealProc.ref
+    var value = revealProc.value
+    var code = revealProc.code
+    revealProc.value = ""
+
+    var state = root.revealState
+    if (revealProc.generation !== root.revealGeneration || !state.pending || ref !== state.ref) {
+      // Masked while it ran. Throw the answer away; start the reveal that was
+      // asked for meanwhile, if any.
+      if (state.pending) Qt.callLater(root.launchReveal)
+      return
+    }
+
+    var result = Model.revealResult(code, value)
+    if (result.unlock) {
+      root.revealState = root.noReveal
+      root.unlockForReveal()
+    } else if (result.value !== "") {
+      root.revealState = { ref: ref, pending: false, value: result.value, note: "" }
+      // Every reveal starts its own countdown, so revealing again restarts it.
+      revealTimer.restart()
+    } else {
+      root.revealState = { ref: ref, pending: false, value: "", note: result.note }
+      if (result.disable) root.revealAllowed = false
+    }
+  }
+
+  Timer {
+    id: revealTimer
+    interval: root.revealAfterSeconds * 1000
+    repeat: false
+    onTriggered: root.revealEvent("timeout")
+  }
+
+  // The vault locked itself while we were open. `reveal` refused rather than
+  // prompt, because a pinentry would open behind this card. Get out of its way
+  // and run the same unlock as on open. Nothing is revealed afterwards: the
+  // row comes back masked, and Alt+v asks again.
+  function unlockForReveal() {
+    if (root.unlocking) return
+    root.resumeAfterUnlock = true
+    root.unlocking = true
+    root.opened = false
+    unlockProc.running = true
+  }
+
+  // Back from an unlock started by Alt+v: the card as it was, field mode,
+  // filter and selection intact.
+  function resume() {
+    root.opened = true
+    root.disarmPointer()
+    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  // The list can only grow so far, so a value that wraps onto many lines can
+  // push the revealed row past the bottom of the view. Scroll it back into
+  // view; a row taller than the whole list is shown from its first line, and
+  // the rest scrolls with the wheel without moving the selection (the pointer
+  // gate ignores rows passing under a still pointer), so nothing masks it.
+  function keepRevealedInView() {
+    if (root.revealState.value === "" || displayModel.count === 0) return
+    resultList.forceLayout()
+    resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
+  }
+
+  onRevealExtraHeightChanged: Qt.callLater(root.keepRevealedInView)
+  onSelectedIndexChanged: root.revealEvent("select")
+  onOpenedChanged: if (!root.opened) root.revealEvent("close")
 
   // "Suggest here": pin the highlighted entry to the focused window without
   // acting on it, for a site whose title matches nothing it stores.
@@ -355,6 +516,32 @@ Item {
     referenceItem: card
   }
 
+  // The one process whose output is a secret. Collected whole rather than by
+  // line, so a value is never split or has its line breaks eaten.
+  Process {
+    id: revealProc
+    property string ref: ""
+    property int generation: 0
+    property int code: -1
+    property bool exitSeen: false
+    property bool streamSeen: false
+    property string value: ""
+    stdout: StdioCollector {
+      id: revealOut
+      waitForEnd: true
+      onStreamFinished: {
+        revealProc.value = String(revealOut.text || "")
+        revealProc.streamSeen = true
+        root.finishReveal()
+      }
+    }
+    onExited: function(exitCode, exitStatus) {
+      revealProc.code = exitCode
+      revealProc.exitSeen = true
+      root.finishReveal()
+    }
+  }
+
   // The gate. `status` never prompts, so this cannot be what puts a dialog
   // behind us.
   Process {
@@ -362,12 +549,14 @@ Item {
     command: [root.helper, "status"]
     property string collected: ""
     stdout: SplitParser {
-      onRead: function(data) { statusProc.collected += data }
+      onRead: function(data) { statusProc.collected += data + "\n" }
     }
     onExited: function(exitCode, exitStatus) {
-      var state = statusProc.collected.trim()
-      if (state === "unlocked") {
-        root.reveal()
+      var status = Model.parseStatus(statusProc.collected)
+      root.revealAllowed = status.reveal
+      root.revealAfterSeconds = status.revealAfter
+      if (status.state === "unlocked") {
+        root.showCard()
       } else {
         // Unlock with nothing of ours on screen, then open on the way back.
         root.unlocking = true
@@ -381,8 +570,11 @@ Item {
     command: [root.helper, "unlock"]
     onExited: function(exitCode, exitStatus) {
       root.unlocking = false
+      var resuming = root.resumeAfterUnlock
+      root.resumeAfterUnlock = false
       if (exitCode === 0) {
-        root.reveal()
+        if (resuming) root.resume()
+        else root.showCard()
       } else {
         // A cancelled or failed unlock leaves nothing open: omarchy-rbw has
         // already said why, and opening an empty picker would only be noise.
@@ -478,6 +670,7 @@ Item {
                 case Qt.Key_C: root.act("copy-field", field && field.ref); event.accepted = true; return
                 case Qt.Key_3:
                 case Qt.Key_T: root.act("type-field", field && field.ref); event.accepted = true; return
+                case Qt.Key_V: root.toggleReveal(); event.accepted = true; return
               }
             }
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -629,11 +822,25 @@ Item {
               required property string glyph
               required property bool suggested
               required property bool learned
+              required property string ref
 
               readonly property bool hasCursor: root.cursorActive && index === root.selectedIndex
+              // Entry rows carry an empty ref, so they can never match.
+              readonly property bool revealed: root.revealState.value !== "" && ref === root.revealState.ref
+              readonly property bool noted: root.revealState.note !== "" && ref === root.revealState.ref
 
               width: resultList.width
-              height: root.rowHeight
+              height: revealed
+                ? Math.max(root.rowHeight, rowText.implicitHeight + Style.spacing.rowPaddingX * 2)
+                : root.rowHeight
+
+              Binding {
+                target: root
+                property: "revealExtraHeight"
+                value: Math.max(0, height - root.rowHeight)
+                when: revealed
+                restoreMode: Binding.RestoreValue
+              }
               radius: root.cornerRadius
               color: hasCursor ? root.selectedBackground : "transparent"
 
@@ -665,6 +872,7 @@ Item {
               }
 
               Column {
+                id: rowText
                 anchors.left: glyphText.right
                 anchors.leftMargin: Style.space(6)
                 anchors.right: parent.suggested ? markerText.left : parent.right
@@ -682,15 +890,23 @@ Item {
                   elide: Text.ElideRight
                 }
 
+                // The secondary line. A revealed value replaces the mask here:
+                // in full, wrapping rather than cut off, at full opacity in the
+                // accent colour, so a secret on screen is never mistaken for a
+                // preview.
                 Text {
                   width: parent.width
-                  text: sub
-                  visible: sub.length > 0
-                  color: root.foreground
-                  opacity: 0.52
+                  text: revealed ? root.revealState.value
+                    : noted ? sub + "   " + root.revealState.note
+                    : sub
+                  visible: text.length > 0
+                  textFormat: Text.PlainText
+                  color: revealed ? Color.accent : root.foreground
+                  opacity: revealed ? 1 : 0.52
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
+                  wrapMode: revealed ? Text.WrapAnywhere : Text.NoWrap
+                  elide: revealed ? Text.ElideNone : Text.ElideRight
                 }
               }
 

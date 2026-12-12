@@ -7,7 +7,8 @@
 // whatever the helper sent, and the helper is what withholds a secret: a
 // password, a hidden field or a TOTP code arrives already masked. Adding a
 // value to a row here would mean the helper had sent it, which is the only
-// place that choice is made.
+// place that choice is made. A value revealed with Alt+v never passes through
+// here either: this file only decides *when* the overlay must drop it.
 
 // One list payload from the helper, normalized so the caller never has to think
 // about a truncated read, a locked vault or a missing key. A parse failure and
@@ -56,7 +57,10 @@ function displayRow(row, suggested) {
     glyph: String(row.glyph || ""),
     ref: String(row.ref || ""),
     suggested: suggested === true,
-    learned: row.learned === true
+    learned: row.learned === true,
+    // Set by the helper on the rows it masked, and only those: the one thing
+    // that makes Alt+v mean anything on a row.
+    masked: row.masked === true
   }
 }
 
@@ -146,10 +150,101 @@ function parseFields(raw) {
       name: field.name,
       sub: field.sub,
       glyph: field.glyph,
-      ref: field.ref
+      ref: field.ref,
+      masked: field.masked
     }, false))
   }
 
+  return out
+}
+
+// Whether Alt+v means anything on a field row: only the rows the helper masks
+// (the password, hidden custom fields and the TOTP code), which it marks
+// `masked`. The helper refuses every other ref anyway; this keeps the key from
+// even asking.
+function canReveal(row) {
+  return !!row && row.masked === true && String(row.ref || "") !== ""
+}
+
+// Which row shows its real value once `event` has happened, given the row
+// showing one now ("" for none). This is the whole masking policy: the overlay
+// reports what happened and masks whenever the answer is not the row it is
+// already showing.
+//
+// A reveal is the one secret the overlay ever holds, so it survives nothing
+// but the absence of an event about it. Alt+v ("toggle") on the revealed row
+// hides it, on another revealable row moves the reveal there — one value at a
+// time — and on any other row does nothing. Every other event masks it:
+// "select", "filter", "leave-fields", "close", "act" and "timeout". A toggle
+// carries the row it was pressed on as `event.row`.
+function revealAfter(revealed, event) {
+  var current = String(revealed || "")
+  var type = (event && event.type) || ""
+  if (type === "toggle") {
+    var row = event.row
+    if (!canReveal(row)) return current
+    var ref = String(row.ref)
+    return ref === current ? "" : ref
+  }
+  // Selection, filter, leaving field mode, closing, a copy or type, the
+  // timeout — and any event this list does not know, so a new one fails closed.
+  return ""
+}
+
+// How long a revealed value stays on screen when the helper does not say,
+// matching the helper's own default. The overlay starts from this too.
+var DEFAULT_REVEAL_AFTER = 15
+
+// One `omarchy-rbw status` reply: the lock state alone on the first line, then
+// the reveal settings as key=value lines. Anything missing or malformed keeps
+// the helper's own defaults (reveal on, 15s), and a state that is not one the
+// helper prints reads as "" so the overlay takes the unlock path. The helper
+// still refuses a reveal it has turned off, so a wrong guess here only shows a
+// hint for a key that then reports "reveal is turned off".
+function parseStatus(raw) {
+  var lines = String(raw || "").split("\n")
+  var first = lines[0].trim()
+  var out = {
+    state: ["unlocked", "locked", "unavailable"].indexOf(first) >= 0 ? first : "",
+    reveal: true,
+    revealAfter: DEFAULT_REVEAL_AFTER
+  }
+  for (var i = 1; i < lines.length; i++) {
+    var m = /^\s*([a-z_]+)=(.*?)\s*$/.exec(lines[i])
+    if (!m) continue
+    if (m[1] === "reveal") out.reveal = m[2] !== "0"
+    else if (m[1] === "reveal_after" && /^[0-9]+$/.test(m[2]) && Number(m[2]) > 0)
+      out.revealAfter = Number(m[2])
+  }
+  return out
+}
+
+// What `omarchy-rbw reveal` exits with besides 0 (printed) and 1 (any other
+// failure). The helper names the same numbers; nothing else reads them.
+var REVEAL_NOT_REVEALABLE = 2
+var REVEAL_LOCKED = 3
+var REVEAL_OFF = 4
+
+// What the overlay does with a finished `omarchy-rbw reveal`: the value to
+// show, whether to run the unlock flow, whether to stop offering Alt+v (reveal
+// was turned off since the overlay opened), or a short note for the row. A
+// locked vault shows nothing, even after the unlock succeeds: the user asks
+// again with Alt+v.
+function revealResult(code, value) {
+  var out = { value: "", unlock: false, disable: false, note: "" }
+  if (code === REVEAL_LOCKED) {
+    out.unlock = true
+    return out
+  }
+  var text = String(value || "")
+  if (code === 0 && text.length > 0) {
+    out.value = text
+    return out
+  }
+  out.disable = code === REVEAL_OFF
+  out.note = code === REVEAL_NOT_REVEALABLE ? "can't be revealed"
+    : code === REVEAL_OFF ? "reveal is turned off"
+    : "couldn't reveal"
   return out
 }
 
@@ -160,6 +255,11 @@ if (typeof module !== "undefined") {
     displayRow: displayRow,
     displayRows: displayRows,
     clampIndex: clampIndex,
-    parseFields: parseFields
+    parseFields: parseFields,
+    canReveal: canReveal,
+    revealAfter: revealAfter,
+    parseStatus: parseStatus,
+    revealResult: revealResult,
+    DEFAULT_REVEAL_AFTER: DEFAULT_REVEAL_AFTER
   }
 }

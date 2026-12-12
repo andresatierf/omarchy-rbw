@@ -145,7 +145,7 @@ test("displayRows carries the learned flag through", function () {
   assert.equal(out[0].suggested, true)
 })
 
-const ROLES = ["folder", "glyph", "learned", "name", "ref", "sub", "suggested", "user"]
+const ROLES = ["folder", "glyph", "learned", "masked", "name", "ref", "sub", "suggested", "user"]
 
 test("displayRows emits every role as a string so the ListModel keeps its shape", function () {
   // QML infers a ListModel's roles from the first row appended. A later row
@@ -158,6 +158,7 @@ test("displayRows emits every role as a string so the ListModel keeps its shape"
   }
   assert.equal(typeof out[0].suggested, "boolean")
   assert.equal(typeof out[0].learned, "boolean")
+  assert.equal(typeof out[0].masked, "boolean")
 })
 
 test("entry rows and field rows present identical roles", function () {
@@ -258,4 +259,150 @@ test("field rows can be filtered by the same ranking the entry list uses", funct
   assert.deepEqual(names(Model.displayRows(fields, [], "user")), ["Username"])
   // A name match still beats a match that only landed in the hint.
   assert.deepEqual(names(Model.displayRows(fields, [], "hidden")), ["Password", "Recovery"])
+})
+
+// Reveal: which row, if any, is showing its real value after an overlay event.
+// The overlay asks this one function rather than wiring each event by hand.
+
+test("parseFields carries the helper's masked mark, and nothing else sets it", function () {
+  const fields = Model.parseFields(JSON.stringify({
+    fields: [
+      { name: "Password", ref: "password", sub: "••••••••", masked: true },
+      { name: "Account", ref: "custom:Account", sub: "acct", masked: "yes" },
+      { name: "Username", ref: "username", sub: "me" }
+    ]
+  }))
+
+  assert.deepEqual(fields.map(function (f) { return f.masked }), [true, false, false])
+  assert.equal(Model.displayRows([{ name: "GitHub" }], [], "")[0].masked, false, "entry rows are never masked")
+})
+
+const PASSWORD = { ref: "password", masked: true }
+const TOTP = { ref: "totp", masked: true }
+const PIN = { ref: "custom:Pin Code", masked: true }
+
+function toggle(row) {
+  return { type: "toggle", row: row }
+}
+
+test("revealAfter: Alt+v on the Password row reveals it", function () {
+  assert.equal(Model.revealAfter("", toggle(PASSWORD)), "password")
+})
+
+test("revealAfter: Alt+v on a hidden custom field reveals it", function () {
+  assert.equal(Model.revealAfter("", toggle(PIN)), "custom:Pin Code")
+})
+
+test("revealAfter: Alt+v on the TOTP row reveals it", function () {
+  assert.equal(Model.revealAfter("", toggle(TOTP)), "totp")
+})
+
+test("revealAfter: Alt+v again on the revealed row masks it", function () {
+  assert.equal(Model.revealAfter("password", toggle(PASSWORD)), "")
+  assert.equal(Model.revealAfter("totp", toggle(TOTP)), "")
+  assert.equal(Model.revealAfter("custom:Pin Code", toggle(PIN)), "")
+})
+
+test("revealAfter: Alt+v on another masked row moves the reveal there", function () {
+  assert.equal(Model.revealAfter("password", toggle(TOTP)), "totp")
+  assert.equal(Model.revealAfter("totp", toggle(PIN)), "custom:Pin Code")
+})
+
+test("revealAfter: Alt+v does nothing on a row that is not masked", function () {
+  const rows = [
+    { ref: "username", masked: false },
+    { ref: "notes", masked: false },
+    { ref: "uri:0", masked: false },
+    { ref: "custom:Account", masked: false },
+    { ref: "custom:Enabled" },
+    // The mark is what counts: a ref that looks secret is not enough.
+    { ref: "password", masked: false },
+    { ref: "totp" },
+    { ref: "", masked: true },
+    undefined
+  ]
+  for (const row of rows) {
+    const what = JSON.stringify(row)
+    assert.equal(Model.revealAfter("", toggle(row)), "", "nothing revealed, " + what)
+    assert.equal(Model.revealAfter("password", toggle(row)), "password", "password revealed, " + what)
+  }
+})
+
+test("revealAfter: moving the selection masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "select" }), "")
+})
+
+test("revealAfter: editing the filter masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "filter" }), "")
+})
+
+test("revealAfter: leaving field mode masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "leave-fields" }), "")
+})
+
+test("revealAfter: closing the overlay masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "close" }), "")
+})
+
+test("revealAfter: a copy or type action masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "act" }), "")
+})
+
+test("revealAfter: the timeout running out masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "timeout" }), "")
+})
+
+test("revealAfter: with nothing revealed, no event reveals anything but Alt+v", function () {
+  for (const type of ["select", "filter", "leave-fields", "close", "act", "", undefined]) {
+    assert.equal(Model.revealAfter("", { type: type }), "", String(type))
+  }
+  assert.equal(Model.revealAfter("", null), "")
+  assert.equal(Model.revealAfter(undefined, undefined), "")
+})
+
+// parseStatus: what the overlay learns from `omarchy-rbw status` on every open.
+
+test("parseStatus: reads the lock state and the reveal settings", function () {
+  assert.deepEqual(Model.parseStatus("unlocked\nreveal=1\nreveal_after=15\n"),
+    { state: "unlocked", reveal: true, revealAfter: 15 })
+  assert.deepEqual(Model.parseStatus("locked\nreveal=0\nreveal_after=30\n"),
+    { state: "locked", reveal: false, revealAfter: 30 })
+})
+
+test("parseStatus: a bare lock state, as an older helper prints it, keeps the defaults", function () {
+  assert.deepEqual(Model.parseStatus("unlocked\n"),
+    { state: "unlocked", reveal: true, revealAfter: 15 })
+})
+
+test("parseStatus: nonsense falls back to locked, reveal on, 15s", function () {
+  for (const raw of ["", null, undefined, "reveal_after=-3\nreveal_after=x"]) {
+    const got = Model.parseStatus(raw)
+    assert.equal(got.revealAfter, 15, String(raw))
+    assert.equal(got.reveal, true, String(raw))
+    assert.notEqual(got.state, "unlocked", String(raw))
+  }
+})
+
+// What a finished `omarchy-rbw reveal` does to the overlay, from its exit code
+// and stdout.
+
+test("revealResult: a locked vault asks for the unlock flow and shows nothing", function () {
+  assert.deepEqual(Model.revealResult(3, ""), { value: "", unlock: true, disable: false, note: "" })
+  // Even if something did reach stdout, a locked answer is never shown.
+  assert.deepEqual(Model.revealResult(3, "leaked"), { value: "", unlock: true, disable: false, note: "" })
+})
+
+test("revealResult: a printed value is shown", function () {
+  assert.deepEqual(Model.revealResult(0, "correct horse"), { value: "correct horse", unlock: false, disable: false, note: "" })
+})
+
+test("revealResult: failures keep the mask and leave a note", function () {
+  assert.deepEqual(Model.revealResult(2, ""), { value: "", unlock: false, disable: false, note: "can't be revealed" })
+  assert.deepEqual(Model.revealResult(1, ""), { value: "", unlock: false, disable: false, note: "couldn't reveal" })
+  assert.deepEqual(Model.revealResult(0, ""), { value: "", unlock: false, disable: false, note: "couldn't reveal" })
+  assert.deepEqual(Model.revealResult(-1, "partial"), { value: "", unlock: false, disable: false, note: "couldn't reveal" })
+})
+
+test("revealResult: reveal turned off since the overlay opened stops offering it", function () {
+  assert.deepEqual(Model.revealResult(4, ""), { value: "", unlock: false, disable: true, note: "reveal is turned off" })
 })
