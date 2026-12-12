@@ -311,6 +311,11 @@ field_value() {
     '[(.fields // [])[]] | map(select(.name == $n)) | .[0].value // empty' 2>/dev/null
 }
 
+field_type() {
+  printf '%s' "$ENTRY" | jq -r --arg n "$1" \
+    '[(.fields // [])[]] | map(select(.name == $n)) | .[0].type // empty' 2>/dev/null
+}
+
 totp_code() {
   local code
   code=$(rbw code "${RBW_ARGS[@]}" 2>/dev/null) || return 1
@@ -473,12 +478,18 @@ run_action() {
 reveal_field() {
   local ref="$1" value
   case "$ref" in
-    password) ;;
+    password|totp|custom:*) ;;
     *) return 2 ;;
   esac
   set_rbw_args
   ENTRY=$(rbw get --raw --full "${RBW_ARGS[@]}" 2>/dev/null) || return 1
   [[ -z $ENTRY ]] && return 1
+  # A custom field is masked only when rbw types it hidden; any other type is
+  # already on screen in the field list, so it is not a reveal at all.
+  if [[ $ref == custom:* ]]; then
+    [[ $(field_type "${ref#custom:}") == hidden ]] || return 2
+  fi
+  # For totp this is the code rbw computes now, never the stored seed.
   value=$(resolve_field "$ref") || return 1
   printf '%s' "$value"
 }
