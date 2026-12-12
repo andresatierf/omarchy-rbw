@@ -369,9 +369,9 @@ Item {
   // Reveal. Every event that could end a reveal is reported here, and
   // Model.revealAfter says which row, if any, should show its value afterwards.
   // Anything but the row already showing means mask first: one value at a time.
-  function revealEvent(type, ref, masked) {
+  function revealEvent(type, row) {
     var shown = root.revealedRef || root.revealPendingRef
-    var next = Model.revealAfter(shown, { type: type, ref: ref, masked: masked === true })
+    var next = Model.revealAfter(shown, { type: type, row: row })
     if (next === shown) return
     root.maskReveal()
     if (next !== "") root.requestReveal(next)
@@ -379,8 +379,7 @@ Item {
 
   function toggleReveal() {
     if (!root.fieldMode || !root.fieldEntry || !root.revealAllowed) return
-    var row = root.currentRow()
-    root.revealEvent("toggle", row ? row.ref : "", row ? row.masked : false)
+    root.revealEvent("toggle", root.currentRow())
   }
 
   // Drop the secret: both properties emptied, any reveal still running killed,

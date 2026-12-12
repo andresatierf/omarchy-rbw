@@ -175,13 +175,15 @@ function canReveal(row) {
 // but the absence of an event about it. Alt+v ("toggle") on the revealed row
 // hides it, on another revealable row moves the reveal there — one value at a
 // time — and on any other row does nothing. Every other event masks it:
-// "select", "filter", "leave-fields", "close", "act" and "timeout".
+// "select", "filter", "leave-fields", "close", "act" and "timeout". A toggle
+// carries the row it was pressed on as `event.row`.
 function revealAfter(revealed, event) {
   var current = String(revealed || "")
   var type = (event && event.type) || ""
   if (type === "toggle") {
-    var ref = String((event && event.ref) || "")
-    if (!canReveal({ ref: ref, masked: event.masked })) return current
+    var row = event.row
+    if (!canReveal(row)) return current
+    var ref = String(row.ref)
     return ref === current ? "" : ref
   }
   // Selection, filter, leaving field mode, closing, a copy or type, the

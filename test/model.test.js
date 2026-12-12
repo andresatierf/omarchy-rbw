@@ -282,7 +282,7 @@ const TOTP = { ref: "totp", masked: true }
 const PIN = { ref: "custom:Pin Code", masked: true }
 
 function toggle(row) {
-  return { type: "toggle", ref: row ? row.ref : undefined, masked: row ? row.masked : undefined }
+  return { type: "toggle", row: row }
 }
 
 test("revealAfter: Alt+v on the Password row reveals it", function () {
