@@ -170,7 +170,7 @@ function canReveal(ref) {
 // but the absence of an event about it. Alt+v ("toggle") on the revealed row
 // hides it, on another revealable row moves the reveal there — one value at a
 // time — and on any other row does nothing. Every other event masks it:
-// "select", "filter", "leave-fields", "close" and "act".
+// "select", "filter", "leave-fields", "close", "act" and "timeout".
 function revealAfter(revealed, event) {
   var current = String(revealed || "")
   var type = (event && event.type) || ""
@@ -179,9 +179,33 @@ function revealAfter(revealed, event) {
     if (!canReveal(ref)) return current
     return ref === current ? "" : ref
   }
-  // Selection, filter, leaving field mode, closing, a copy or type — and any
-  // event this list does not know, so a new one fails closed.
+  // Selection, filter, leaving field mode, closing, a copy or type, the
+  // timeout — and any event this list does not know, so a new one fails closed.
   return ""
+}
+
+// One `omarchy-rbw status` reply: the lock state alone on the first line, then
+// the reveal settings as key=value lines. Anything missing or malformed keeps
+// the helper's own defaults (reveal on, 15s), and a state that is not one the
+// helper prints reads as "" so the overlay takes the unlock path. The helper
+// still refuses a reveal it has turned off, so a wrong guess here only shows a
+// hint for a key that then reports "reveal is off".
+function parseStatus(raw) {
+  var lines = String(raw || "").split("\n")
+  var first = lines[0].trim()
+  var out = {
+    state: ["unlocked", "locked", "unavailable"].indexOf(first) >= 0 ? first : "",
+    reveal: true,
+    revealAfter: 15
+  }
+  for (var i = 1; i < lines.length; i++) {
+    var m = /^\s*([a-z_]+)=(.*?)\s*$/.exec(lines[i])
+    if (!m) continue
+    if (m[1] === "reveal") out.reveal = m[2] !== "0"
+    else if (m[1] === "reveal_after" && /^[0-9]+$/.test(m[2]) && Number(m[2]) > 0)
+      out.revealAfter = Number(m[2])
+  }
+  return out
 }
 
 if (typeof module !== "undefined") {
@@ -193,6 +217,7 @@ if (typeof module !== "undefined") {
     clampIndex: clampIndex,
     parseFields: parseFields,
     canReveal: canReveal,
-    revealAfter: revealAfter
+    revealAfter: revealAfter,
+    parseStatus: parseStatus
   }
 }

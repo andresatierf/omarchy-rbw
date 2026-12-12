@@ -298,10 +298,37 @@ test("revealAfter: a copy or type action masks the reveal", function () {
   assert.equal(Model.revealAfter("password", { type: "act" }), "")
 })
 
+test("revealAfter: the timeout running out masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "timeout" }), "")
+})
+
 test("revealAfter: with nothing revealed, no event reveals anything but Alt+v", function () {
   for (const type of ["select", "filter", "leave-fields", "close", "act", "", undefined]) {
     assert.equal(Model.revealAfter("", { type: type }), "", String(type))
   }
   assert.equal(Model.revealAfter("", null), "")
   assert.equal(Model.revealAfter(undefined, undefined), "")
+})
+
+// parseStatus: what the overlay learns from `omarchy-rbw status` on every open.
+
+test("parseStatus: reads the lock state and the reveal settings", function () {
+  assert.deepEqual(Model.parseStatus("unlocked\nreveal=1\nreveal_after=15\n"),
+    { state: "unlocked", reveal: true, revealAfter: 15 })
+  assert.deepEqual(Model.parseStatus("locked\nreveal=0\nreveal_after=30\n"),
+    { state: "locked", reveal: false, revealAfter: 30 })
+})
+
+test("parseStatus: a bare lock state, as an older helper prints it, keeps the defaults", function () {
+  assert.deepEqual(Model.parseStatus("unlocked\n"),
+    { state: "unlocked", reveal: true, revealAfter: 15 })
+})
+
+test("parseStatus: nonsense falls back to locked, reveal on, 15s", function () {
+  for (const raw of ["", null, undefined, "reveal_after=-3\nreveal_after=x"]) {
+    const got = Model.parseStatus(raw)
+    assert.equal(got.revealAfter, 15, String(raw))
+    assert.equal(got.reveal, true, String(raw))
+    assert.notEqual(got.state, "unlocked", String(raw))
+  }
 })
