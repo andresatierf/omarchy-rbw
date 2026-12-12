@@ -89,7 +89,8 @@ Item {
   property bool revealAllowed: true
   property int revealAfterSeconds: Model.DEFAULT_REVEAL_AFTER
   // How much taller the revealed row is than a normal one, once a long value
-  // has wrapped. The list grows by this much so the value is never cut off.
+  // has wrapped. The list grows by this much, up to maxListHeight; past that
+  // keepRevealedInView scrolls the row into view instead.
   property int revealExtraHeight: 0
 
   // Suggestions are an opening offer, not a filter: the moment you type, the
@@ -469,6 +470,18 @@ Item {
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
+  // The list can only grow so far, so a value that wraps onto many lines can
+  // push the revealed row past the bottom of the view. Scroll it back into
+  // view; a row taller than the whole list is shown from its first line, and
+  // the rest scrolls with the wheel without moving the selection (the pointer
+  // gate ignores rows passing under a still pointer), so nothing masks it.
+  function keepRevealedInView() {
+    if (root.revealState.value === "" || displayModel.count === 0) return
+    resultList.forceLayout()
+    resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
+  }
+
+  onRevealExtraHeightChanged: Qt.callLater(root.keepRevealedInView)
   onSelectedIndexChanged: root.revealEvent("select")
   onOpenedChanged: if (!root.opened) root.revealEvent("close")
 
