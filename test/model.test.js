@@ -145,7 +145,7 @@ test("displayRows carries the learned flag through", function () {
   assert.equal(out[0].suggested, true)
 })
 
-const ROLES = ["folder", "glyph", "learned", "name", "ref", "sub", "suggested", "user"]
+const ROLES = ["folder", "glyph", "learned", "masked", "name", "ref", "sub", "suggested", "user"]
 
 test("displayRows emits every role as a string so the ListModel keeps its shape", function () {
   // QML infers a ListModel's roles from the first row appended. A later row
@@ -158,6 +158,7 @@ test("displayRows emits every role as a string so the ListModel keeps its shape"
   }
   assert.equal(typeof out[0].suggested, "boolean")
   assert.equal(typeof out[0].learned, "boolean")
+  assert.equal(typeof out[0].masked, "boolean")
 })
 
 test("entry rows and field rows present identical roles", function () {
@@ -263,18 +264,67 @@ test("field rows can be filtered by the same ranking the entry list uses", funct
 // Reveal: which row, if any, is showing its real value after an overlay event.
 // The overlay asks this one function rather than wiring each event by hand.
 
+test("parseFields carries the helper's masked mark, and nothing else sets it", function () {
+  const fields = Model.parseFields(JSON.stringify({
+    fields: [
+      { name: "Password", ref: "password", sub: "••••••••", masked: true },
+      { name: "Account", ref: "custom:Account", sub: "acct", masked: "yes" },
+      { name: "Username", ref: "username", sub: "me" }
+    ]
+  }))
+
+  assert.deepEqual(fields.map(function (f) { return f.masked }), [true, false, false])
+  assert.equal(Model.displayRows([{ name: "GitHub" }], [], "")[0].masked, false, "entry rows are never masked")
+})
+
+const PASSWORD = { ref: "password", masked: true }
+const TOTP = { ref: "totp", masked: true }
+const PIN = { ref: "custom:Pin Code", masked: true }
+
+function toggle(row) {
+  return { type: "toggle", ref: row ? row.ref : undefined, masked: row ? row.masked : undefined }
+}
+
 test("revealAfter: Alt+v on the Password row reveals it", function () {
-  assert.equal(Model.revealAfter("", { type: "toggle", ref: "password" }), "password")
+  assert.equal(Model.revealAfter("", toggle(PASSWORD)), "password")
+})
+
+test("revealAfter: Alt+v on a hidden custom field reveals it", function () {
+  assert.equal(Model.revealAfter("", toggle(PIN)), "custom:Pin Code")
+})
+
+test("revealAfter: Alt+v on the TOTP row reveals it", function () {
+  assert.equal(Model.revealAfter("", toggle(TOTP)), "totp")
 })
 
 test("revealAfter: Alt+v again on the revealed row masks it", function () {
-  assert.equal(Model.revealAfter("password", { type: "toggle", ref: "password" }), "")
+  assert.equal(Model.revealAfter("password", toggle(PASSWORD)), "")
+  assert.equal(Model.revealAfter("totp", toggle(TOTP)), "")
+  assert.equal(Model.revealAfter("custom:Pin Code", toggle(PIN)), "")
+})
+
+test("revealAfter: Alt+v on another masked row moves the reveal there", function () {
+  assert.equal(Model.revealAfter("password", toggle(TOTP)), "totp")
+  assert.equal(Model.revealAfter("totp", toggle(PIN)), "custom:Pin Code")
 })
 
 test("revealAfter: Alt+v does nothing on a row that is not masked", function () {
-  for (const ref of ["username", "notes", "uri:0", "custom:Account", "", undefined]) {
-    assert.equal(Model.revealAfter("", { type: "toggle", ref: ref }), "", "nothing revealed, " + ref)
-    assert.equal(Model.revealAfter("password", { type: "toggle", ref: ref }), "password", "password revealed, " + ref)
+  const rows = [
+    { ref: "username", masked: false },
+    { ref: "notes", masked: false },
+    { ref: "uri:0", masked: false },
+    { ref: "custom:Account", masked: false },
+    { ref: "custom:Enabled" },
+    // The mark is what counts: a ref that looks secret is not enough.
+    { ref: "password", masked: false },
+    { ref: "totp" },
+    { ref: "", masked: true },
+    undefined
+  ]
+  for (const row of rows) {
+    const what = JSON.stringify(row)
+    assert.equal(Model.revealAfter("", toggle(row)), "", "nothing revealed, " + what)
+    assert.equal(Model.revealAfter("password", toggle(row)), "password", "password revealed, " + what)
   }
 })
 

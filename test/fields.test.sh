@@ -98,6 +98,12 @@ check_eq "notes fold onto one line"         "$(sub_for notes)"          "first l
 
 check_eq "a valueless field is dropped"     "$(printf '%s' "$OUT" | jq -r '[.fields[] | select(.ref == "custom:Empty")] | length')" "0"
 
+# The overlay offers Alt+v only on the rows marked masked, so the mark must
+# land on exactly the masked rows and nowhere else.
+check_eq "masked rows are marked masked" \
+  "$(printf '%s' "$OUT" | jq -r '[.fields[] | select(.masked == true) | .ref] | join(",")')" \
+  "password,totp,custom:Pin Code"
+
 # Every row must carry a selector, or the picker would draw a row it cannot act
 # on.
 check_eq "every row has a selector"         "$(printf '%s' "$OUT" | jq -r '[.fields[] | select((.ref // "") == "")] | length')" "0"

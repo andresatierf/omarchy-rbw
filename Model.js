@@ -57,7 +57,10 @@ function displayRow(row, suggested) {
     glyph: String(row.glyph || ""),
     ref: String(row.ref || ""),
     suggested: suggested === true,
-    learned: row.learned === true
+    learned: row.learned === true,
+    // Set by the helper on the rows it masked, and only those: the one thing
+    // that makes Alt+v mean anything on a row.
+    masked: row.masked === true
   }
 }
 
@@ -147,18 +150,20 @@ function parseFields(raw) {
       name: field.name,
       sub: field.sub,
       glyph: field.glyph,
-      ref: field.ref
+      ref: field.ref,
+      masked: field.masked
     }, false))
   }
 
   return out
 }
 
-// Whether Alt+v means anything on a field row: only the rows the helper masks.
-// The helper refuses every other ref anyway; this keeps the key from even
-// asking.
-function canReveal(ref) {
-  return ref === "password"
+// Whether Alt+v means anything on a field row: only the rows the helper masks
+// (the password, hidden custom fields and the TOTP code), which it marks
+// `masked`. The helper refuses every other ref anyway; this keeps the key from
+// even asking.
+function canReveal(row) {
+  return !!row && row.masked === true && String(row.ref || "") !== ""
 }
 
 // Which row shows its real value once `event` has happened, given the row
@@ -176,7 +181,7 @@ function revealAfter(revealed, event) {
   var type = (event && event.type) || ""
   if (type === "toggle") {
     var ref = String((event && event.ref) || "")
-    if (!canReveal(ref)) return current
+    if (!canReveal({ ref: ref, masked: event.masked })) return current
     return ref === current ? "" : ref
   }
   // Selection, filter, leaving field mode, closing, a copy or type — and any
