@@ -6,7 +6,8 @@
 #   omarchy-rbw sync         sync the vault
 #   omarchy-rbw unlock       unlock the vault
 #   omarchy-rbw lock         lock the vault
-#   omarchy-rbw status       print unlocked, locked or unavailable
+#   omarchy-rbw status       print unlocked, locked or unavailable, then
+#                            the reveal settings as key=value lines
 #   omarchy-rbw list         rows for the picker, as JSON
 #   omarchy-rbw fields N     what entry N stores, as JSON; secrets masked
 #   omarchy-rbw act A N U F  do A to entry N
@@ -39,6 +40,15 @@ FOCUS_DELAY=${OMARCHY_RBW_FOCUS_DELAY:-0.3}
 # only field names.
 PREVIEW_CLIP=${OMARCHY_RBW_PREVIEW_CLIP:-120}
 MASK='••••••••'
+
+# Whether `reveal` may print a value at all, and how long the overlay shows one
+# before masking it again. Anything but OMARCHY_RBW_REVEAL=0 allows it; a
+# timeout that is not a whole number of seconds falls back to the default,
+# which matches the clipboard clear.
+REVEAL=1
+[[ ${OMARCHY_RBW_REVEAL-} == 0 ]] && REVEAL=0
+REVEAL_AFTER=${OMARCHY_RBW_REVEAL_AFTER:-15}
+[[ $REVEAL_AFTER =~ ^[0-9]+$ && $REVEAL_AFTER -gt 0 ]] || REVEAL_AFTER=15
 
 I_KEY=$''
 I_TOTP=$''
@@ -469,7 +479,8 @@ run_action() {
 # The value behind one masked row, for the overlay to show on request. Only the
 # rows emit_fields masks may be revealed; anything else is refused with 2, so
 # which values can reach the screen is still decided here and nowhere else.
-# Exit codes: 0 printed, 1 any other failure, 2 not revealable.
+# Exit codes: 0 printed, 1 any other failure, 2 not revealable, and 4 from the
+# caller when OMARCHY_RBW_REVEAL=0 turns reveal off.
 reveal_field() {
   local ref="$1" value
   case "$ref" in
@@ -505,8 +516,10 @@ case "${1-}" in
     vault_context
     exit 0 ;;
   status)
+    # The lock state stays alone on the first line; the reveal settings the
+    # overlay learns on every open follow as key=value lines.
     vault_status
-    printf '\n'
+    printf '\nreveal=%s\nreveal_after=%s\n' "$REVEAL" "$REVEAL_AFTER"
     exit 0 ;;
   learn)
     assoc_write "${2-}" "${3-}"
@@ -562,6 +575,8 @@ case "${1-}" in
     REF=${5-}
     [[ -n $NAME && -n $REF ]] ||
       { echo "usage: omarchy-rbw reveal <name> <user> <folder> <ref>" >&2; exit 2; }
+    # Turned off means off for every ref, whatever the overlay believes.
+    (( REVEAL )) || exit 4
     reveal_field "$REF"
     exit $? ;;
   sync) sync_vault; exit 0 ;;

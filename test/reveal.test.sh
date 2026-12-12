@@ -138,6 +138,18 @@ check_eq "an entry with no password exits 1" "$CODE" "1"
 check_eq "and prints nothing"              "$(wc -c < "$OUT_FILE")" "0"
 
 echo
+echo "reveal: turned off"
+for ref in password totp "custom:Pin Code" username bogus; do
+  OMARCHY_RBW_REVEAL=0 run reveal Example "" "" "$ref"
+  check_eq "$ref exits 4"                  "$CODE" "4"
+  check_eq "$ref prints nothing"           "$(wc -c < "$OUT_FILE")" "0"
+done
+OMARCHY_RBW_REVEAL=0 run reveal Missing "" "" password
+check_eq "a missing entry exits 4 too"     "$CODE" "4"
+OMARCHY_RBW_PREVIEW_CLIP=0 run reveal Example "" "" password
+check_eq "masking previews does not turn reveal off" "$(cat "$OUT_FILE")" "correct horse battery"
+
+echo
 echo "reveal: associations"
 rm -rf "$XDG_STATE_HOME"
 run reveal Example "" "" password
@@ -152,6 +164,23 @@ printf '%s' '{"version":1,"keys":{"word:github":{"names":["GitHub"],"at":1}}}' >
 BEFORE=$(sha256sum < "$ASSOC_FILE")
 run reveal Example "" "" password
 check_eq "reveal does not change the associations file" "$(sha256sum < "$ASSOC_FILE")" "$BEFORE"
+
+echo
+echo "status: reveal settings"
+run status
+check_eq "status exits 0"                  "$CODE" "0"
+check_eq "defaults: lock state first, reveal on, 15s" "$(cat "$OUT_FILE")" \
+  "$(printf 'unlocked\nreveal=1\nreveal_after=15')"
+
+OMARCHY_RBW_REVEAL=0 OMARCHY_RBW_REVEAL_AFTER=30 run status
+check_eq "turned off with a 30s timeout"   "$(cat "$OUT_FILE")" \
+  "$(printf 'unlocked\nreveal=0\nreveal_after=30')"
+
+OMARCHY_RBW_PREVIEW_CLIP=0 run status
+check_eq "masking previews leaves reveal on" "$(sed -n 2p "$OUT_FILE")" "reveal=1"
+
+OMARCHY_RBW_REVEAL_AFTER=soon run status
+check_eq "a timeout that is not seconds falls back to 15" "$(sed -n 3p "$OUT_FILE")" "reveal_after=15"
 
 echo
 echo "$PASS passed, $FAIL failed"
