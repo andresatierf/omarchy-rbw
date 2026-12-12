@@ -89,6 +89,17 @@ or in another app. In detail:
 Previews are folded to one line and capped at 120 characters. Set
 `OMARCHY_RBW_PREVIEW_CLIP=0` to mask every value and see only field names.
 
+Two settings govern `Alt+v`, both read by the helper from its environment:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `OMARCHY_RBW_REVEAL` | on | `0` turns reveal off: `Alt+v` leaves the footer and does nothing, and `omarchy-rbw reveal` refuses with exit 4 whatever the overlay asks |
+| `OMARCHY_RBW_REVEAL_AFTER` | `15` | seconds a revealed value stays on screen before it masks itself; revealing again restarts the count |
+
+The overlay learns both from `omarchy-rbw status` each time it opens.
+`OMARCHY_RBW_PREVIEW_CLIP=0` does not turn reveal off; only
+`OMARCHY_RBW_REVEAL=0` does.
+
 ## Requirements
 
 - Omarchy shell (plugin schema v1)
