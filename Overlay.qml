@@ -60,6 +60,9 @@ Item {
   property bool loading: false
   property bool locked: false
   property bool unlocking: false
+  // Set while an unlock started by Alt+v runs: on success the card comes back
+  // as it was, on the same field list and row, rather than opening afresh.
+  property bool resumeAfterUnlock: false
 
   // Field mode: the same card, listing what one entry stores rather than the
   // vault. `fieldEntry` is the row we descended from, kept so an action can
@@ -421,13 +424,36 @@ Item {
     }
 
     root.revealPendingRef = ""
-    if (code === 0 && value.length > 0) {
+    var result = Model.revealResult(code, value)
+    if (result.unlock) {
+      root.unlockForReveal()
+    } else if (result.value !== "") {
       root.revealedRef = ref
-      root.revealedValue = value
+      root.revealedValue = result.value
     } else {
       root.revealNoteRef = ref
-      root.revealNote = code === 2 ? "can't be revealed" : "couldn't reveal"
+      root.revealNote = result.note
     }
+  }
+
+  // The vault locked itself while we were open. `reveal` refused rather than
+  // prompt, because a pinentry would open behind this card. Get out of its way
+  // and run the same unlock as on open. Nothing is revealed afterwards: the
+  // row comes back masked, and Alt+v asks again.
+  function unlockForReveal() {
+    if (root.unlocking) return
+    root.resumeAfterUnlock = true
+    root.unlocking = true
+    root.opened = false
+    unlockProc.running = true
+  }
+
+  // Back from an unlock started by Alt+v: the card as it was, field mode,
+  // filter and selection intact.
+  function resume() {
+    root.opened = true
+    root.disarmPointer()
+    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
   onSelectedIndexChanged: root.revealEvent("select")
@@ -516,8 +542,11 @@ Item {
     command: [root.helper, "unlock"]
     onExited: function(exitCode, exitStatus) {
       root.unlocking = false
+      var resume = root.resumeAfterUnlock
+      root.resumeAfterUnlock = false
       if (exitCode === 0) {
-        root.reveal()
+        if (resume) root.resume()
+        else root.reveal()
       } else {
         // A cancelled or failed unlock leaves nothing open: omarchy-rbw has
         // already said why, and opening an empty picker would only be noise.
