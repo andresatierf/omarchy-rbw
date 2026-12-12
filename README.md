@@ -11,12 +11,22 @@ An [Omarchy](https://omarchy.org) shell plugin: a Bitwarden vault picker built o
 
   | Key | Action |
   | --- | --- |
-  | `Enter` | autotype user + password |
+  | `Enter` / `Alt+1` | autotype user + password |
   | `Alt+2` / `Alt+3` / `Alt+4` | type username / password / TOTP |
   | `Alt+c` / `Alt+u` / `Alt+t` | copy password / username / TOTP |
   | `Alt+m` | list the entry's own fields |
-  | `Alt+p` | pin entry |
+  | `Alt+p` / `Alt+Shift+p` | pin entry / forget the pin |
+  | `Alt+r` | reload the list |
   | `Alt+s` | sync vault |
+
+  In the field list:
+
+  | Key | Action |
+  | --- | --- |
+  | `Enter` / `Alt+c` | copy the field |
+  | `Alt+t` / `Alt+3` | type the field |
+  | `Alt+v` | reveal the password in place of its mask; again to hide it |
+  | `Esc` | back to the entry list |
 
 `Alt+m` descends into whatever the highlighted entry actually stores — its
 username, password, TOTP, notes, URIs and any custom field. The same card,
@@ -36,12 +46,34 @@ previewed:
 A masked field still works normally — `Enter` copies it, `Alt+t` types it.
 Naming a field and reading it are separate steps.
 
-That is the whole security design. The `omarchy-rbw` helper decides what may be
-shown and masks the rest *before answering*, so a secret is never in the
-long-lived shell process to be rendered, logged, or left behind, and the overlay
-cannot ask for more than it was given. Acting on a field re-reads the value in a
-second, short-lived run of the helper, which pipes it straight to `wl-copy
---sensitive` or `wtype` without it ever reaching `argv`.
+To read the password without copying it anywhere, press `Alt+v` on the
+Password row. The real value replaces the mask, in full and in the theme's
+accent colour, and `Alt+v` again masks it. Anything else you do masks it too:
+moving the selection, typing in the filter, leaving the field list, closing the
+overlay, or copying or typing any field.
+
+### Security
+
+The rule: **the overlay receives one secret, only when you explicitly ask for
+it, and drops it as soon as possible.**
+
+That loosens the plugin's original rule, "the overlay never receives a secret",
+on purpose, so that a password can be read without leaving it on the clipboard
+or in another app. In detail:
+
+- The `omarchy-rbw` helper decides what may be shown and masks the rest *before
+  answering*. The field list the overlay holds never contains a secret.
+- A secret reaches the overlay only through `Alt+v`, which runs
+  `omarchy-rbw reveal` for that one row. The helper refuses any row it does not
+  mask, so which values can reach the screen is still decided in the helper.
+- The revealed value is held in one place, apart from the field list, and is
+  dropped on the next thing you do. A reveal that finishes after that is thrown
+  away.
+- `reveal` prints the value to the overlay's pipe and nothing else: no `argv`,
+  no notification, no clipboard, and it does not teach the window suggestions.
+- Acting on a field re-reads the value in a second, short-lived run of the
+  helper, which pipes it straight to `wl-copy --sensitive` or `wtype` without it
+  ever reaching `argv`.
 
 Previews are folded to one line and capped at 120 characters. Set
 `OMARCHY_RBW_PREVIEW_CLIP=0` to mask every value and see only field names.
@@ -81,7 +113,8 @@ io.github.andresatierf.rbw/
 ├── Model.js             the display model: parsing, filtering, ranking
 ├── test/
 │   ├── model.test.js    node --test
-│   └── fields.test.sh   what the helper may and may not show
+│   ├── fields.test.sh   what the helper may and may not show
+│   └── reveal.test.sh   the reveal verb, run against a stub rbw
 └── bin/
     ├── omarchy-rbw           the vault: rows, fields and every action
     └── omarchy-rbw-autotype  the autotype sequence
@@ -97,7 +130,7 @@ first-party `clipboard`, `menu` and `bar` plugins use:
   `Process` calls — and defers every question of *what to show* to `Model.js`.
 - **`bin/omarchy-rbw`** is the only thing that ever holds a secret, and it is
   also a CLI in its own right. The seam between it and the overlay is a small
-  JSON contract (`list`, `fields`, `status`, `act`, `learn`, `forget`). Because
+  contract (`list`, `fields`, `status`, `act`, `reveal`, `learn`, `forget`). Because
   the seam only ever carries what the helper chose to send, the helper is also
   where the decision lives about which values may be shown at all.
 
@@ -132,11 +165,15 @@ omarchy plugin validate ~/dev/omarchy-rbw
 qmllint -I "$OMARCHY_PATH/shell" ~/dev/omarchy-rbw/Overlay.qml
 node --test                    # from the repo root; no dependencies
 ./test/fields.test.sh          # the helper's preview/mask policy
+./test/reveal.test.sh          # the reveal verb, end to end
 ```
 
 `fields.test.sh` lifts `emit_fields` out of the helper and runs it against
 fixtures, so the rule that a password, a hidden field and a TOTP never leave
-that process is checked without needing a vault.
+that process is checked without needing a vault. `reveal.test.sh` runs the
+whole helper with a stub `rbw` first on `PATH` and `XDG_STATE_HOME` in a
+temporary directory, and checks what `reveal` prints, how it exits, and that it
+leaves the associations file alone.
 
 Two things to know about the symlink:
 

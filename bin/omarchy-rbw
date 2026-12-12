@@ -10,6 +10,7 @@
 #   omarchy-rbw list         rows for the picker, as JSON
 #   omarchy-rbw fields N     what entry N stores, as JSON; secrets masked
 #   omarchy-rbw act A N U F  do A to entry N
+#   omarchy-rbw reveal N U F R  print the masked field R of entry N, raw
 #   omarchy-rbw learn K N    suggest entry N whenever context key K is focused
 #   omarchy-rbw forget K     drop what was learned for context key K
 #
@@ -19,6 +20,7 @@
 # Secrets never reach argv: values are piped into wl-copy and wtype. Copies are
 # marked --sensitive, which makes the Omarchy clipboard plugin skip them
 # (shell/plugins/clipboard/capture.sh), and are cleared again after a delay.
+# `reveal` is the one verb that prints a secret, and only to its caller's pipe.
 
 set -uo pipefail
 
@@ -464,6 +466,23 @@ run_action() {
   esac
 }
 
+# The value behind one masked row, for the overlay to show on request. Only the
+# rows emit_fields masks may be revealed; anything else is refused with 2, so
+# which values can reach the screen is still decided here and nowhere else.
+# Exit codes: 0 printed, 1 any other failure, 2 not revealable.
+reveal_field() {
+  local ref="$1" value
+  case "$ref" in
+    password) ;;
+    *) return 2 ;;
+  esac
+  set_rbw_args
+  ENTRY=$(rbw get --raw --full "${RBW_ARGS[@]}" 2>/dev/null) || return 1
+  [[ -z $ENTRY ]] && return 1
+  value=$(resolve_field "$ref") || return 1
+  printf '%s' "$value"
+}
+
 sync_vault() {
   ensure_unlocked
   if rbw sync >/dev/null 2>&1; then
@@ -533,6 +552,18 @@ case "${1-}" in
     fi
     run_action "$action"
     exit 0 ;;
+  reveal)
+    # The one verb whose output is a secret: the overlay asked to show it.
+    # It prints the value and nothing else — no notification, no clipboard,
+    # no association learned, and no prompt for the master password.
+    NAME=${2-}
+    USERNAME=${3-}
+    FOLDER=${4-}
+    REF=${5-}
+    [[ -n $NAME && -n $REF ]] ||
+      { echo "usage: omarchy-rbw reveal <name> <user> <folder> <ref>" >&2; exit 2; }
+    reveal_field "$REF"
+    exit $? ;;
   sync) sync_vault; exit 0 ;;
   lock) rbw lock >/dev/null 2>&1; notify "Vault locked"; exit 0 ;;
   unlock) ensure_unlocked; notify "Vault unlocked"; exit 0 ;;
@@ -547,7 +578,7 @@ case "${1-}" in
       die "The Omarchy shell is not running"
     exit 0 ;;
   -h|--help|help)
-    sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
     exit 0 ;;
   *) echo "omarchy-rbw: unknown command '$1'" >&2; exit 2 ;;
 esac

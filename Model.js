@@ -7,7 +7,8 @@
 // whatever the helper sent, and the helper is what withholds a secret: a
 // password, a hidden field or a TOTP code arrives already masked. Adding a
 // value to a row here would mean the helper had sent it, which is the only
-// place that choice is made.
+// place that choice is made. A value revealed with Alt+v never passes through
+// here either: this file only decides *when* the overlay must drop it.
 
 // One list payload from the helper, normalized so the caller never has to think
 // about a truncated read, a locked vault or a missing key. A parse failure and
@@ -153,6 +154,36 @@ function parseFields(raw) {
   return out
 }
 
+// Whether Alt+v means anything on a field row: only the rows the helper masks.
+// The helper refuses every other ref anyway; this keeps the key from even
+// asking.
+function canReveal(ref) {
+  return ref === "password"
+}
+
+// Which row shows its real value once `event` has happened, given the row
+// showing one now ("" for none). This is the whole masking policy: the overlay
+// reports what happened and masks whenever the answer is not the row it is
+// already showing.
+//
+// A reveal is the one secret the overlay ever holds, so it survives nothing
+// but the absence of an event about it. Alt+v ("toggle") on the revealed row
+// hides it, on another revealable row moves the reveal there — one value at a
+// time — and on any other row does nothing. Every other event masks it:
+// "select", "filter", "leave-fields", "close" and "act".
+function revealAfter(revealed, event) {
+  var current = String(revealed || "")
+  var type = (event && event.type) || ""
+  if (type === "toggle") {
+    var ref = String((event && event.ref) || "")
+    if (!canReveal(ref)) return current
+    return ref === current ? "" : ref
+  }
+  // Selection, filter, leaving field mode, closing, a copy or type — and any
+  // event this list does not know, so a new one fails closed.
+  return ""
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     parseList: parseList,
@@ -160,6 +191,8 @@ if (typeof module !== "undefined") {
     displayRow: displayRow,
     displayRows: displayRows,
     clampIndex: clampIndex,
-    parseFields: parseFields
+    parseFields: parseFields,
+    canReveal: canReveal,
+    revealAfter: revealAfter
   }
 }
