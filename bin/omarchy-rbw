@@ -47,8 +47,15 @@ MASK='••••••••'
 # which matches the clipboard clear.
 REVEAL=1
 [[ ${OMARCHY_RBW_REVEAL-} == 0 ]] && REVEAL=0
-REVEAL_AFTER=${OMARCHY_RBW_REVEAL_AFTER:-15}
-[[ $REVEAL_AFTER =~ ^[0-9]+$ && $REVEAL_AFTER -gt 0 ]] || REVEAL_AFTER=15
+REVEAL_AFTER_DEFAULT=15
+REVEAL_AFTER=${OMARCHY_RBW_REVEAL_AFTER:-$REVEAL_AFTER_DEFAULT}
+[[ $REVEAL_AFTER =~ ^[0-9]+$ && $REVEAL_AFTER -gt 0 ]] || REVEAL_AFTER=$REVEAL_AFTER_DEFAULT
+
+# What `reveal` exits with besides 0 (printed) and 1 (any other failure,
+# usage included). The overlay's Model.revealResult reads the same numbers.
+EXIT_NOT_REVEALABLE=2
+EXIT_LOCKED=3
+EXIT_REVEAL_OFF=4
 
 I_KEY=$''
 I_TOTP=$''
@@ -316,14 +323,10 @@ vault_context() {
 
 jqe() { printf '%s' "$ENTRY" | jq -r "$1" 2>/dev/null; }
 
-field_value() {
-  printf '%s' "$ENTRY" | jq -r --arg n "$1" \
-    '[(.fields // [])[]] | map(select(.name == $n)) | .[0].value // empty' 2>/dev/null
-}
-
-field_type() {
-  printf '%s' "$ENTRY" | jq -r --arg n "$1" \
-    '[(.fields // [])[]] | map(select(.name == $n)) | .[0].type // empty' 2>/dev/null
+# One attribute (value, type, ...) of the first custom field named $1.
+field_attr() {
+  printf '%s' "$ENTRY" | jq -r --arg n "$1" --arg a "$2" \
+    '[(.fields // [])[]] | map(select(.name == $n)) | .[0][$a] // empty' 2>/dev/null
 }
 
 totp_code() {
@@ -436,7 +439,7 @@ resolve_field() {
     totp) value=$(totp_code) || return 1 ;;
     uri:*) value=$(printf '%s' "$ENTRY" |
       jq -r --argjson i "${1#uri:}" '(.data.uris // [])[$i].uri // empty' 2>/dev/null) ;;
-    custom:*) value=$(field_value "${1#custom:}") ;;
+    custom:*) value=$(field_attr "${1#custom:}" value) ;;
     *) return 1 ;;
   esac
   [[ -z $value ]] && return 1
@@ -483,29 +486,29 @@ run_action() {
 }
 
 # The value behind one masked row, for the overlay to show on request. Only the
-# rows emit_fields masks may be revealed; anything else is refused with 2, so
+# rows emit_fields masks may be revealed; anything else is refused, so
 # which values can reach the screen is still decided here and nowhere else.
 #
 # It never unlocks. The overlay holds exclusive keyboard focus while it waits,
 # so a pinentry opened from here would sit behind it, unreachable. A locked
-# vault exits 3 instead, and the overlay runs its own unlock flow.
-# Exit codes: 0 printed, 1 any other failure, 2 not revealable, 3 locked, and
-# 4 from the caller when OMARCHY_RBW_REVEAL=0 turns reveal off.
+# vault exits EXIT_LOCKED instead, and the overlay runs its own unlock flow.
+# Returns 0 printed, 1 any other failure, or EXIT_NOT_REVEALABLE / EXIT_LOCKED;
+# EXIT_REVEAL_OFF comes from the caller.
 reveal_field() {
   local ref="$1" value
   case "$ref" in
     password|totp|custom:*) ;;
-    *) return 2 ;;
+    *) return $EXIT_NOT_REVEALABLE ;;
   esac
   command -v rbw >/dev/null 2>&1 || return 1
-  rbw unlocked >/dev/null 2>&1 || return 3
+  rbw unlocked >/dev/null 2>&1 || return $EXIT_LOCKED
   set_rbw_args
   ENTRY=$(rbw get --raw --full "${RBW_ARGS[@]}" 2>/dev/null) || return 1
   [[ -z $ENTRY ]] && return 1
   # A custom field is masked only when rbw types it hidden; any other type is
   # already on screen in the field list, so it is not a reveal at all.
   if [[ $ref == custom:* ]]; then
-    [[ $(field_type "${ref#custom:}") == hidden ]] || return 2
+    [[ $(field_attr "${ref#custom:}" type) == hidden ]] || return $EXIT_NOT_REVEALABLE
   fi
   # For totp this is the code rbw computes now, never the stored seed.
   value=$(resolve_field "$ref") || return 1
@@ -591,10 +594,10 @@ case "${1-}" in
     USERNAME=${3-}
     FOLDER=${4-}
     REF=${5-}
+    # Turned off means off for every call, whatever the overlay believes.
+    (( REVEAL )) || exit $EXIT_REVEAL_OFF
     [[ -n $NAME && -n $REF ]] ||
-      { echo "usage: omarchy-rbw reveal <name> <user> <folder> <ref>" >&2; exit 2; }
-    # Turned off means off for every ref, whatever the overlay believes.
-    (( REVEAL )) || exit 4
+      { echo "usage: omarchy-rbw reveal <name> <user> <folder> <ref>" >&2; exit 1; }
     reveal_field "$REF"
     exit $? ;;
   sync) sync_vault; exit 0 ;;

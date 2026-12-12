@@ -188,6 +188,14 @@ check_eq "an entry with no password exits 1" "$CODE" "1"
 check_eq "and prints nothing"              "$(wc -c < "$OUT_FILE")" "0"
 
 echo
+echo "reveal: usage"
+for args in "" "Example" "Example '' '' ''" "'' '' '' password"; do
+  eval "run reveal $args"
+  check_eq "reveal $args exits 1"          "$CODE" "1"
+  check_eq "reveal $args prints nothing"   "$(wc -c < "$OUT_FILE")" "0"
+done
+
+echo
 echo "reveal: turned off"
 for ref in password totp "custom:Pin Code" username bogus; do
   OMARCHY_RBW_REVEAL=0 run reveal Example "" "" "$ref"
@@ -196,6 +204,10 @@ for ref in password totp "custom:Pin Code" username bogus; do
 done
 OMARCHY_RBW_REVEAL=0 run reveal Missing "" "" password
 check_eq "a missing entry exits 4 too"     "$CODE" "4"
+OMARCHY_RBW_REVEAL=0 run reveal
+check_eq "a call with no arguments exits 4 too" "$CODE" "4"
+OMARCHY_RBW_REVEAL=0 run reveal Example
+check_eq "a call with no ref exits 4 too"  "$CODE" "4"
 OMARCHY_RBW_PREVIEW_CLIP=0 run reveal Example "" "" password
 check_eq "masking previews does not turn reveal off" "$(cat "$OUT_FILE")" "correct horse battery"
 
