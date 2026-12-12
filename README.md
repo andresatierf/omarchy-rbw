@@ -71,6 +71,10 @@ or in another app. In detail:
   away.
 - `reveal` prints the value to the overlay's pipe and nothing else: no `argv`,
   no notification, no clipboard, and it does not teach the window suggestions.
+- `reveal` never asks for the master password. If the vault has locked itself
+  while the overlay is open, the overlay steps aside and runs its usual unlock
+  instead of leaving a pinentry hidden behind it. Once unlocked, the row is
+  still masked: press `Alt+v` again to see it.
 - Acting on a field re-reads the value in a second, short-lived run of the
   helper, which pipes it straight to `wl-copy --sensitive` or `wtype` without it
   ever reaching `argv`.

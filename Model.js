@@ -184,6 +184,17 @@ function revealAfter(revealed, event) {
   return ""
 }
 
+// What the overlay does with a finished `omarchy-rbw reveal`: the value to
+// show, whether to run the unlock flow, or a short note for the row. A locked
+// vault (exit 3) shows nothing, even after the unlock succeeds: the user asks
+// again with Alt+v.
+function revealResult(code, value) {
+  if (code === 3) return { value: "", unlock: true, note: "" }
+  var text = String(value || "")
+  if (code === 0 && text.length > 0) return { value: text, unlock: false, note: "" }
+  return { value: "", unlock: false, note: code === 2 ? "can't be revealed" : "couldn't reveal" }
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     parseList: parseList,
@@ -193,6 +204,7 @@ if (typeof module !== "undefined") {
     clampIndex: clampIndex,
     parseFields: parseFields,
     canReveal: canReveal,
-    revealAfter: revealAfter
+    revealAfter: revealAfter,
+    revealResult: revealResult
   }
 }

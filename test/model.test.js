@@ -305,3 +305,23 @@ test("revealAfter: with nothing revealed, no event reveals anything but Alt+v", 
   assert.equal(Model.revealAfter("", null), "")
   assert.equal(Model.revealAfter(undefined, undefined), "")
 })
+
+// What a finished `omarchy-rbw reveal` does to the overlay, from its exit code
+// and stdout.
+
+test("revealResult: a locked vault asks for the unlock flow and shows nothing", function () {
+  assert.deepEqual(Model.revealResult(3, ""), { value: "", unlock: true, note: "" })
+  // Even if something did reach stdout, a locked answer is never shown.
+  assert.deepEqual(Model.revealResult(3, "leaked"), { value: "", unlock: true, note: "" })
+})
+
+test("revealResult: a printed value is shown", function () {
+  assert.deepEqual(Model.revealResult(0, "correct horse"), { value: "correct horse", unlock: false, note: "" })
+})
+
+test("revealResult: failures keep the mask and leave a note", function () {
+  assert.deepEqual(Model.revealResult(2, ""), { value: "", unlock: false, note: "can't be revealed" })
+  assert.deepEqual(Model.revealResult(1, ""), { value: "", unlock: false, note: "couldn't reveal" })
+  assert.deepEqual(Model.revealResult(0, ""), { value: "", unlock: false, note: "couldn't reveal" })
+  assert.deepEqual(Model.revealResult(-1, "partial"), { value: "", unlock: false, note: "couldn't reveal" })
+})
