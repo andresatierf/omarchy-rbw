@@ -22,7 +22,9 @@ import "Model.js" as Model
 // masked row and holds the answer in `revealedRef`/`revealedValue` — never in
 // the field list or the display model. `Model.revealAfter` decides when it is
 // dropped, which is on anything else the user does: moving the selection,
-// editing the filter, leaving field mode, closing, or any copy or type.
+// editing the filter, leaving field mode, closing, or any copy or type — and
+// after OMARCHY_RBW_REVEAL_AFTER seconds regardless. OMARCHY_RBW_REVEAL=0 turns
+// reveal off; both settings come from `omarchy-rbw status` on every open.
 //
 // `omarchy-rbw list` also reports which entries suit the focused window, so the
 // credential you came for is usually the one already selected. Picking an entry
@@ -81,6 +83,10 @@ Item {
   // Why the last reveal failed, shown on that row beside its mask.
   property string revealNoteRef: ""
   property string revealNote: ""
+  // The reveal settings, learned from `status` on every open. Off hides the
+  // Alt+v hint and ignores the key; the helper refuses a reveal regardless.
+  property bool revealAllowed: true
+  property int revealAfterSeconds: 15
   // How much taller the revealed row is than a normal one, once a long value
   // has wrapped. The list grows by this much so the value is never cut off.
   property int revealExtraHeight: 0
@@ -129,8 +135,9 @@ Item {
   property int cardHeight: chromeHeight + listHeight
 
   readonly property string entryHints: "Enter autotype   Alt+2 user   Alt+3 pass   Alt+4 totp   Alt+c/u/t copy   Alt+m fields   Alt+p pin   Alt+s sync"
-  readonly property string fieldHints: "Enter copy   Alt+c copy   Alt+t type   Alt+v "
-    + (root.revealedRef !== "" ? "hide" : "reveal") + "   Esc back"
+  readonly property string fieldHints: "Enter copy   Alt+c copy   Alt+t type   "
+    + (root.revealAllowed ? "Alt+v " + (root.revealedRef !== "" ? "hide" : "reveal") + "   " : "")
+    + "Esc back"
   readonly property string hints: root.fieldMode ? root.fieldHints : root.entryHints
 
   readonly property string suggestGlyph: "\uf0eb"
@@ -367,7 +374,7 @@ Item {
   }
 
   function toggleReveal() {
-    if (!root.fieldMode || !root.fieldEntry) return
+    if (!root.fieldMode || !root.fieldEntry || !root.revealAllowed) return
     var row = root.currentRow()
     root.revealEvent("toggle", row ? row.ref : "")
   }
@@ -381,6 +388,7 @@ Item {
     root.revealPendingRef = ""
     root.revealNoteRef = ""
     root.revealNote = ""
+    revealTimer.stop()
     if (revealProc.running) revealProc.running = false
   }
 
@@ -424,10 +432,23 @@ Item {
     if (code === 0 && value.length > 0) {
       root.revealedRef = ref
       root.revealedValue = value
+      // Every reveal starts its own countdown, so revealing again restarts it.
+      revealTimer.restart()
     } else {
       root.revealNoteRef = ref
-      root.revealNote = code === 2 ? "can't be revealed" : "couldn't reveal"
+      root.revealNote = code === 2 ? "can't be revealed"
+        : code === 4 ? "reveal is turned off"
+        : "couldn't reveal"
+      // Exit 4 means the setting changed since we opened; stop offering it.
+      if (code === 4) root.revealAllowed = false
     }
+  }
+
+  Timer {
+    id: revealTimer
+    interval: root.revealAfterSeconds * 1000
+    repeat: false
+    onTriggered: root.revealEvent("timeout")
   }
 
   onSelectedIndexChanged: root.revealEvent("select")
@@ -497,11 +518,13 @@ Item {
     command: [root.helper, "status"]
     property string collected: ""
     stdout: SplitParser {
-      onRead: function(data) { statusProc.collected += data }
+      onRead: function(data) { statusProc.collected += data + "\n" }
     }
     onExited: function(exitCode, exitStatus) {
-      var state = statusProc.collected.trim()
-      if (state === "unlocked") {
+      var status = Model.parseStatus(statusProc.collected)
+      root.revealAllowed = status.reveal
+      root.revealAfterSeconds = status.revealAfter
+      if (status.state === "unlocked") {
         root.reveal()
       } else {
         // Unlock with nothing of ours on screen, then open on the way back.
