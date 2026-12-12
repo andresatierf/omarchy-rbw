@@ -25,7 +25,7 @@ An [Omarchy](https://omarchy.org) shell plugin: a Bitwarden vault picker built o
   | --- | --- |
   | `Enter` / `Alt+c` | copy the field |
   | `Alt+t` / `Alt+3` | type the field |
-  | `Alt+v` | reveal the password in place of its mask; again to hide it |
+  | `Alt+v` | reveal a masked field in place of its mask; again to hide it |
   | `Esc` | back to the entry list |
 
 `Alt+m` descends into whatever the highlighted entry actually stores — its
@@ -46,9 +46,16 @@ previewed:
 A masked field still works normally — `Enter` copies it, `Alt+t` types it.
 Naming a field and reading it are separate steps.
 
-To read the password without copying it anywhere, press `Alt+v` on the
-Password row. The real value replaces the mask, in full and in the theme's
-accent colour, and `Alt+v` again masks it. Anything else you do masks it too:
+To read a masked field without copying it anywhere, press `Alt+v` on its row.
+The fields that can be revealed are exactly the masked ones:
+
+- the password
+- any custom field Bitwarden marks *hidden*
+- the TOTP: the code current at the moment you press `Alt+v`. It does not count
+  down or refresh; hide it and press `Alt+v` again for a fresh one.
+
+`Alt+v` does nothing on any other row. The real value replaces the mask, in
+full and in the theme's accent colour, and `Alt+v` again masks it. Anything else you do masks it too:
 moving the selection, typing in the filter, leaving the field list, closing the
 overlay, or copying or typing any field.
 
