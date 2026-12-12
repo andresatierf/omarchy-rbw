@@ -213,17 +213,33 @@ function parseStatus(raw) {
   return out
 }
 
+// What `omarchy-rbw reveal` exits with besides 0 (printed) and 1 (any other
+// failure). The helper names the same numbers; nothing else reads them.
+var REVEAL_NOT_REVEALABLE = 2
+var REVEAL_LOCKED = 3
+var REVEAL_OFF = 4
+
 // What the overlay does with a finished `omarchy-rbw reveal`: the value to
-// show, whether to run the unlock flow, or a short note for the row. A locked
-// vault (exit 3) shows nothing, even after the unlock succeeds: the user asks
+// show, whether to run the unlock flow, whether to stop offering Alt+v (reveal
+// was turned off since the overlay opened), or a short note for the row. A
+// locked vault shows nothing, even after the unlock succeeds: the user asks
 // again with Alt+v.
 function revealResult(code, value) {
-  if (code === 3) return { value: "", unlock: true, note: "" }
+  var out = { value: "", unlock: false, disable: false, note: "" }
+  if (code === REVEAL_LOCKED) {
+    out.unlock = true
+    return out
+  }
   var text = String(value || "")
-  if (code === 0 && text.length > 0) return { value: text, unlock: false, note: "" }
-  return { value: "", unlock: false, note: code === 2 ? "can't be revealed"
-    : code === 4 ? "reveal is turned off"
-    : "couldn't reveal" }
+  if (code === 0 && text.length > 0) {
+    out.value = text
+    return out
+  }
+  out.disable = code === REVEAL_OFF
+  out.note = code === REVEAL_NOT_REVEALABLE ? "can't be revealed"
+    : code === REVEAL_OFF ? "reveal is turned off"
+    : "couldn't reveal"
+  return out
 }
 
 if (typeof module !== "undefined") {

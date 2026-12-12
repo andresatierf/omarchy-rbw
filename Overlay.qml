@@ -444,8 +444,7 @@ Item {
     } else {
       root.revealNoteRef = ref
       root.revealNote = result.note
-      // Exit 4 means the setting changed since we opened; stop offering it.
-      if (code === 4) root.revealAllowed = false
+      if (result.disable) root.revealAllowed = false
     }
   }
 

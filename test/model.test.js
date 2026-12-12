@@ -387,22 +387,22 @@ test("parseStatus: nonsense falls back to locked, reveal on, 15s", function () {
 // and stdout.
 
 test("revealResult: a locked vault asks for the unlock flow and shows nothing", function () {
-  assert.deepEqual(Model.revealResult(3, ""), { value: "", unlock: true, note: "" })
+  assert.deepEqual(Model.revealResult(3, ""), { value: "", unlock: true, disable: false, note: "" })
   // Even if something did reach stdout, a locked answer is never shown.
-  assert.deepEqual(Model.revealResult(3, "leaked"), { value: "", unlock: true, note: "" })
+  assert.deepEqual(Model.revealResult(3, "leaked"), { value: "", unlock: true, disable: false, note: "" })
 })
 
 test("revealResult: a printed value is shown", function () {
-  assert.deepEqual(Model.revealResult(0, "correct horse"), { value: "correct horse", unlock: false, note: "" })
+  assert.deepEqual(Model.revealResult(0, "correct horse"), { value: "correct horse", unlock: false, disable: false, note: "" })
 })
 
 test("revealResult: failures keep the mask and leave a note", function () {
-  assert.deepEqual(Model.revealResult(2, ""), { value: "", unlock: false, note: "can't be revealed" })
-  assert.deepEqual(Model.revealResult(1, ""), { value: "", unlock: false, note: "couldn't reveal" })
-  assert.deepEqual(Model.revealResult(0, ""), { value: "", unlock: false, note: "couldn't reveal" })
-  assert.deepEqual(Model.revealResult(-1, "partial"), { value: "", unlock: false, note: "couldn't reveal" })
+  assert.deepEqual(Model.revealResult(2, ""), { value: "", unlock: false, disable: false, note: "can't be revealed" })
+  assert.deepEqual(Model.revealResult(1, ""), { value: "", unlock: false, disable: false, note: "couldn't reveal" })
+  assert.deepEqual(Model.revealResult(0, ""), { value: "", unlock: false, disable: false, note: "couldn't reveal" })
+  assert.deepEqual(Model.revealResult(-1, "partial"), { value: "", unlock: false, disable: false, note: "couldn't reveal" })
 })
 
-test("revealResult: reveal turned off since the overlay opened leaves a note", function () {
-  assert.deepEqual(Model.revealResult(4, ""), { value: "", unlock: false, note: "reveal is turned off" })
+test("revealResult: reveal turned off since the overlay opened stops offering it", function () {
+  assert.deepEqual(Model.revealResult(4, ""), { value: "", unlock: false, disable: true, note: "reveal is turned off" })
 })
