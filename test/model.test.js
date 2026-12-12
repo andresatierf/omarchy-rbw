@@ -259,3 +259,49 @@ test("field rows can be filtered by the same ranking the entry list uses", funct
   // A name match still beats a match that only landed in the hint.
   assert.deepEqual(names(Model.displayRows(fields, [], "hidden")), ["Password", "Recovery"])
 })
+
+// Reveal: which row, if any, is showing its real value after an overlay event.
+// The overlay asks this one function rather than wiring each event by hand.
+
+test("revealAfter: Alt+v on the Password row reveals it", function () {
+  assert.equal(Model.revealAfter("", { type: "toggle", ref: "password" }), "password")
+})
+
+test("revealAfter: Alt+v again on the revealed row masks it", function () {
+  assert.equal(Model.revealAfter("password", { type: "toggle", ref: "password" }), "")
+})
+
+test("revealAfter: Alt+v does nothing on a row that is not masked", function () {
+  for (const ref of ["username", "notes", "uri:0", "custom:Account", "", undefined]) {
+    assert.equal(Model.revealAfter("", { type: "toggle", ref: ref }), "", "nothing revealed, " + ref)
+    assert.equal(Model.revealAfter("password", { type: "toggle", ref: ref }), "password", "password revealed, " + ref)
+  }
+})
+
+test("revealAfter: moving the selection masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "select" }), "")
+})
+
+test("revealAfter: editing the filter masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "filter" }), "")
+})
+
+test("revealAfter: leaving field mode masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "leave-fields" }), "")
+})
+
+test("revealAfter: closing the overlay masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "close" }), "")
+})
+
+test("revealAfter: a copy or type action masks the reveal", function () {
+  assert.equal(Model.revealAfter("password", { type: "act" }), "")
+})
+
+test("revealAfter: with nothing revealed, no event reveals anything but Alt+v", function () {
+  for (const type of ["select", "filter", "leave-fields", "close", "act", "", undefined]) {
+    assert.equal(Model.revealAfter("", { type: type }), "", String(type))
+  }
+  assert.equal(Model.revealAfter("", null), "")
+  assert.equal(Model.revealAfter(undefined, undefined), "")
+})
