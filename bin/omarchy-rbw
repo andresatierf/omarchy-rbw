@@ -311,6 +311,11 @@ field_value() {
     '[(.fields // [])[]] | map(select(.name == $n)) | .[0].value // empty' 2>/dev/null
 }
 
+field_type() {
+  printf '%s' "$ENTRY" | jq -r --arg n "$1" \
+    '[(.fields // [])[]] | map(select(.name == $n)) | .[0].type // empty' 2>/dev/null
+}
+
 totp_code() {
   local code
   code=$(rbw code "${RBW_ARGS[@]}" 2>/dev/null) || return 1
@@ -349,6 +354,8 @@ emit_fields() {
     --arg g_note "$I_NOTE" --arg g_uri "$I_URI" \
     --arg g_hidden "$I_HIDDEN" --arg g_field "$I_FIELDS" '
     def field($name; $ref; $sub; $glyph): {name: $name, ref: $ref, sub: $sub, glyph: $glyph};
+    # A masked row says so: it is the only kind `reveal` will answer for.
+    def masked: . + {masked: true};
 
     # A preview is one line and bounded. Rows are a single elided line anyway,
     # and the cap is what keeps a long note from being handed to the shell
@@ -368,12 +375,12 @@ emit_fields() {
       # The password is named, never shown. The mask is fixed-width rather than
       # drawn to length: how long a password is, is itself worth not saying.
       (if (.data.password // "") != "" then
-        field("Password"; "password"; $mask; $g_key) else empty end),
+        field("Password"; "password"; $mask; $g_key) | masked else empty end),
 
       # A TOTP preview would be a working second factor on screen, and stale by
       # the time it was read.
       (if .data.totp then
-        field("TOTP"; "totp"; "generated on demand"; $g_totp) else empty end),
+        field("TOTP"; "totp"; "generated on demand"; $g_totp) | masked else empty end),
 
       (if (.notes // "") != "" then
         field("Notes"; "notes"; (.notes | preview); $g_note) else empty end),
@@ -388,9 +395,8 @@ emit_fields() {
        | select((.value // "") | length > 0)
        | select((.name // "") != "")
        | (.type // "") as $type
-       | field(.name; "custom:\(.name)";
-               (if $type == "hidden" then $mask else (.value | preview) end);
-               (if $type == "hidden" then $g_hidden else $g_field end)))
+       | if $type == "hidden" then field(.name; "custom:\(.name)"; $mask; $g_hidden) | masked
+         else field(.name; "custom:\(.name)"; (.value | preview); $g_field) end)
     ] | {fields: .}' 2>/dev/null
 }
 
@@ -477,7 +483,7 @@ run_action() {
 reveal_field() {
   local ref="$1" value
   case "$ref" in
-    password) ;;
+    password|totp|custom:*) ;;
     *) return 2 ;;
   esac
   command -v rbw >/dev/null 2>&1 || return 1
@@ -485,6 +491,12 @@ reveal_field() {
   set_rbw_args
   ENTRY=$(rbw get --raw --full "${RBW_ARGS[@]}" 2>/dev/null) || return 1
   [[ -z $ENTRY ]] && return 1
+  # A custom field is masked only when rbw types it hidden; any other type is
+  # already on screen in the field list, so it is not a reveal at all.
+  if [[ $ref == custom:* ]]; then
+    [[ $(field_type "${ref#custom:}") == hidden ]] || return 2
+  fi
+  # For totp this is the code rbw computes now, never the stored seed.
   value=$(resolve_field "$ref") || return 1
   printf '%s' "$value"
 }

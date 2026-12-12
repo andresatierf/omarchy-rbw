@@ -56,6 +56,12 @@ case "${1-}" in
     done
     [[ -f $STUB_ENTRIES/$name.json ]] || { echo "rbw get: no entry found" >&2; exit 1; }
     cat "$STUB_ENTRIES/$name.json" ;;
+  code)
+    # rbw prints the current code with a newline; an entry with no TOTP fails.
+    shift
+    [[ -f $STUB_ENTRIES/$1.json ]] && jq -e '.data.totp' "$STUB_ENTRIES/$1.json" >/dev/null ||
+      { echo "rbw code: no totp" >&2; exit 1; }
+    printf '%s\n' "${STUB_CODE-492039}" ;;
   *) exit 1 ;;
 esac
 STUB
@@ -82,7 +88,10 @@ cat > "$ENTRIES/Example.json" <<'JSON'
   },
   "fields": [
     {"name": "Account", "type": "text", "value": "acct-12345"},
-    {"name": "Pin Code", "type": "hidden", "value": "8341"}
+    {"name": "Pin Code", "type": "hidden", "value": "8341"},
+    {"name": "Recovery", "type": "hidden", "value": "abcd efgh"},
+    {"name": "Enabled", "type": "boolean", "value": "true"},
+    {"name": "Untyped", "value": "plain"}
   ]
 }
 JSON
@@ -118,9 +127,44 @@ check_eq "sends no notification"           "$(grep -c '^notify' "$STUB_LOG")" "0
 run reveal Example "andre@example.com" "" password
 check_eq "a username narrows, still reveals" "$(cat "$OUT_FILE")" "correct horse battery"
 
+bytes() { od -An -c | tr -s ' '; }
+
 echo
-echo "reveal: only the password, in this version"
-for ref in username notes uri:0 "custom:Account" "custom:Pin Code" totp bogus; do
+echo "reveal: hidden custom fields"
+run reveal Example "" "" "custom:Pin Code"
+check_eq "exits 0"                         "$CODE" "0"
+check_eq "prints the raw value, no newline" "$(bytes < "$OUT_FILE")" "$(printf '%s' 8341 | bytes)"
+run reveal Example "" "" "custom:Recovery"
+check_eq "a value with spaces is whole"    "$(bytes < "$OUT_FILE")" "$(printf '%s' 'abcd efgh' | bytes)"
+check_eq "sends no notification"           "$(grep -c '^notify' "$STUB_LOG")" "0"
+run reveal Example "" "" "custom:Nope"
+check_eq "a hidden field that is not there exits 2" "$CODE" "2"
+check_eq "and prints nothing"              "$(wc -c < "$OUT_FILE")" "0"
+
+echo
+echo "reveal: TOTP"
+run reveal Example "" "" totp
+check_eq "exits 0"                         "$CODE" "0"
+check_eq "prints the current code, no newline" "$(bytes < "$OUT_FILE")" "$(printf '%s' 492039 | bytes)"
+check_eq "asks rbw for the code"           "$(grep -c '^code Example' "$STUB_LOG")" "1"
+if grep -q JBSWY3DPEHPK3PXP "$OUT_FILE"; then
+  no "never prints the seed" "seed on stdout"
+else
+  ok "never prints the seed"
+fi
+STUB_CODE=110022 run reveal Example "" "" totp
+check_eq "a later reveal gets a fresh code" "$(cat "$OUT_FILE")" "110022"
+
+cat > "$ENTRIES/NoTotp.json" <<'JSON'
+{"notes": "", "data": {"username": "someone", "password": "pw"}, "fields": []}
+JSON
+run reveal NoTotp "" "" totp
+check_eq "an entry with no TOTP exits 1"   "$CODE" "1"
+check_eq "and prints nothing"              "$(wc -c < "$OUT_FILE")" "0"
+
+echo
+echo "reveal: only the masked rows"
+for ref in username notes uri:0 "custom:Account" "custom:Enabled" "custom:Untyped" bogus; do
   run reveal Example "" "" "$ref"
   check_eq "$ref exits 2"                  "$CODE" "2"
   check_eq "$ref prints nothing"           "$(wc -c < "$OUT_FILE")" "0"
