@@ -479,14 +479,20 @@ run_action() {
 # The value behind one masked row, for the overlay to show on request. Only the
 # rows emit_fields masks may be revealed; anything else is refused with 2, so
 # which values can reach the screen is still decided here and nowhere else.
-# Exit codes: 0 printed, 1 any other failure, 2 not revealable, and 4 from the
-# caller when OMARCHY_RBW_REVEAL=0 turns reveal off.
+#
+# It never unlocks. The overlay holds exclusive keyboard focus while it waits,
+# so a pinentry opened from here would sit behind it, unreachable. A locked
+# vault exits 3 instead, and the overlay runs its own unlock flow.
+# Exit codes: 0 printed, 1 any other failure, 2 not revealable, 3 locked, and
+# 4 from the caller when OMARCHY_RBW_REVEAL=0 turns reveal off.
 reveal_field() {
   local ref="$1" value
   case "$ref" in
     password) ;;
     *) return 2 ;;
   esac
+  command -v rbw >/dev/null 2>&1 || return 1
+  rbw unlocked >/dev/null 2>&1 || return 3
   set_rbw_args
   ENTRY=$(rbw get --raw --full "${RBW_ARGS[@]}" 2>/dev/null) || return 1
   [[ -z $ENTRY ]] && return 1

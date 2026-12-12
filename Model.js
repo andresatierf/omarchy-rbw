@@ -189,7 +189,7 @@ function revealAfter(revealed, event) {
 // the helper's own defaults (reveal on, 15s), and a state that is not one the
 // helper prints reads as "" so the overlay takes the unlock path. The helper
 // still refuses a reveal it has turned off, so a wrong guess here only shows a
-// hint for a key that then reports "reveal is off".
+// hint for a key that then reports "reveal is turned off".
 function parseStatus(raw) {
   var lines = String(raw || "").split("\n")
   var first = lines[0].trim()
@@ -208,6 +208,19 @@ function parseStatus(raw) {
   return out
 }
 
+// What the overlay does with a finished `omarchy-rbw reveal`: the value to
+// show, whether to run the unlock flow, or a short note for the row. A locked
+// vault (exit 3) shows nothing, even after the unlock succeeds: the user asks
+// again with Alt+v.
+function revealResult(code, value) {
+  if (code === 3) return { value: "", unlock: true, note: "" }
+  var text = String(value || "")
+  if (code === 0 && text.length > 0) return { value: text, unlock: false, note: "" }
+  return { value: "", unlock: false, note: code === 2 ? "can't be revealed"
+    : code === 4 ? "reveal is turned off"
+    : "couldn't reveal" }
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     parseList: parseList,
@@ -218,6 +231,7 @@ if (typeof module !== "undefined") {
     parseFields: parseFields,
     canReveal: canReveal,
     revealAfter: revealAfter,
-    parseStatus: parseStatus
+    parseStatus: parseStatus,
+    revealResult: revealResult
   }
 }

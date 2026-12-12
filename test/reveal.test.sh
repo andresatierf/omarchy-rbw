@@ -28,15 +28,21 @@ export STUB_LOG="$TMP/rbw.log"
 export XDG_STATE_HOME="$TMP/state"
 ASSOC_FILE="$XDG_STATE_HOME/omarchy-rbw/associations.json"
 
-# A stand-in for rbw. It records every call, and `get --raw --full NAME …`
-# prints $STUB_ENTRIES/NAME.json, failing like rbw does when there is no such
-# entry. STUB_BROKEN=1 makes every call fail, as a broken agent would.
+# A stand-in for rbw. It records every call, one per line, so a test can check
+# what was asked of it — above all that nothing ever called `unlock`, which
+# would bring up a pinentry behind the overlay. `get --raw --full NAME …` prints
+# $STUB_ENTRIES/NAME.json, failing like rbw does when there is no such entry.
+# STUB_LOCKED=1 makes `unlocked` say the vault is locked. STUB_BROKEN=1 makes
+# every call past the lock check fail, as a broken agent would.
 cat > "$STUB_BIN/rbw" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$STUB_LOG"
+case "${1-}" in
+  unlocked) [[ ${STUB_LOCKED-} == 1 ]] && exit 1; exit 0 ;;
+esac
 [[ ${STUB_BROKEN-} == 1 ]] && { echo "rbw: agent error" >&2; exit 1; }
 case "${1-}" in
-  unlocked) exit 0 ;;
+  unlock) exit 0 ;;
   get)
     shift
     name=""
@@ -148,6 +154,23 @@ OMARCHY_RBW_REVEAL=0 run reveal Missing "" "" password
 check_eq "a missing entry exits 4 too"     "$CODE" "4"
 OMARCHY_RBW_PREVIEW_CLIP=0 run reveal Example "" "" password
 check_eq "masking previews does not turn reveal off" "$(cat "$OUT_FILE")" "correct horse battery"
+
+echo
+echo "reveal: a locked vault"
+STUB_LOCKED=1 run reveal Example "" "" password
+check_eq "exits 3"                         "$CODE" "3"
+check_eq "prints nothing"                  "$(wc -c < "$OUT_FILE")" "0"
+check_eq "checks the lock with rbw unlocked" "$(grep -c '^unlocked' "$STUB_LOG")" "1"
+check_eq "never calls rbw unlock"          "$(grep -c '^unlock\b' "$STUB_LOG")" "0"
+check_eq "never reads the entry"           "$(grep -cE '^(get|code)\b' "$STUB_LOG")" "0"
+check_eq "sends no notification"           "$(grep -c '^notify' "$STUB_LOG")" "0"
+
+STUB_LOCKED=1 run reveal Example "" "" bogus
+check_eq "a ref that is not revealable still exits 2" "$CODE" "2"
+
+run reveal Example "" "" password
+check_eq "an unlocked vault checks the lock too" "$(grep -c '^unlocked' "$STUB_LOG")" "1"
+check_eq "and never calls rbw unlock"      "$(grep -c '^unlock\b' "$STUB_LOG")" "0"
 
 echo
 echo "reveal: associations"
